@@ -43,7 +43,7 @@ tokio-util = { version = "0.7.19", features = ["io"] }
 toml_edit = { version = "0.25.13", features = ["serde"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
-url = "2.5.8"
+url = "2.5.9"
 
 [profile.release]
 codegen-units = 1
