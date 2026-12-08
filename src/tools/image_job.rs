@@ -76,7 +76,12 @@ impl ToolEngine {
                 quality: job.quality,
                 response_format,
                 output_format: job.output_format,
-                watermark: job.route.watermark(),
+                // The edit endpoint has no watermark field, so edits never carry one.
+                watermark: if job.inputs.is_none() {
+                    job.route.watermark()
+                } else {
+                    None
+                },
                 inputs: job.inputs,
             };
             let image_response = self

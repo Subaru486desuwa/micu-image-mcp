@@ -593,14 +593,6 @@ fn api_response(
                 None,
             ))?);
         }
-        "near_json_cap" => {
-            return respond_json(
-                request,
-                200,
-                json!({"data":[], "padding":"A".repeat(RESPONSE_LIMIT - 4096)}),
-                &[],
-            );
-        }
         _ => {}
     }
     let (width, height) = if scenario == "exact_b64" {
@@ -613,10 +605,7 @@ fn api_response(
     } else {
         (32, 24)
     };
-    let mut image = png(width, height, seed)?;
-    if scenario == "large_b64" {
-        image.resize(17 * 1024 * 1024, 0);
-    }
+    let image = png(width, height, seed)?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(image);
     if scenario == "data_url" {
         return respond_json(
@@ -630,7 +619,6 @@ fn api_response(
         let suffix = match scenario {
             "url_success" => Some("asset.png"),
             "url_no_content_length" => Some("asset-no-length.png"),
-            "large_url" => Some("large.png"),
             "url_truncated_then_b64" => Some("truncated.png"),
             "url_redirect_private_then_b64" => Some("redirect-private.png"),
             _ => None,
@@ -709,9 +697,6 @@ impl MockMicu {
                 let mut image = png(32, 24, 99)?;
                 if path == "/truncated.png" {
                     image.truncate(24);
-                }
-                if path == "/large.png" {
-                    image.resize(24 * 1024 * 1024, 0);
                 }
                 if path == "/asset-no-length.png" {
                     let response = Response::new(

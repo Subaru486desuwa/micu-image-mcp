@@ -16,6 +16,14 @@ impl ToolEngine {
         if !info.is_object() {
             return Err(ToolFailure("server_info template 顶层不是 object".into()));
         }
+        // Indexed writes below would create a missing section or panic on a non-object one.
+        for section in ["default_models", "safety_constraints", "retry_policy"] {
+            if !info[section].is_object() {
+                return Err(ToolFailure(format!(
+                    "server_info template 缺 section={section}"
+                )));
+            }
+        }
         let config = self.config.as_ref();
         let api_key_configured = !config.api_key.expose_secret().trim().is_empty();
         // Existing keys keep their template position; new keys are appended in this order.

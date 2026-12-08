@@ -33,7 +33,8 @@ pub struct ImageRequest<'a> {
     pub quality: Option<&'a str>,
     pub response_format: Option<&'a str>,
     pub output_format: Option<&'a str>,
-    /// Sent only when set; see `ModelRoute::watermark`.
+    /// Text-to-image only, sent only when set; see `ModelRoute::watermark`.
+    /// The edit endpoint has no such field and the multipart body ignores it.
     pub watermark: Option<bool>,
     /// `None` generates from text; `Some` edits the given input images.
     pub inputs: Option<ImageInputs<'a>>,
