@@ -9,10 +9,6 @@ permissions:
   contents: read
   checks: write
 
-env:
-  MICU_RUN_LIVE_TESTS: "0"
-  MICU_RUN_HARNESS_TESTS: "0"
-
 jobs:
   msrv:
     name: Rust 1.88 MSRV
@@ -50,11 +46,11 @@ jobs:
       - name: No committed generated output or likely real API key
         shell: bash
         run: |
-          if git ls-files | rg '(^|/)(out|output)/|\.(png|jpe?g|webp|gif)$' | rg -v '^docs/'; then
+          if git ls-files | grep -E '(^|/)(out|output)/|\.(png|jpe?g|webp|gif)$' | grep -v '^docs/'; then
             echo 'generated image/output is tracked' >&2
             exit 1
           fi
-          if rg -n 'sk-[A-Za-z0-9]{20,}' --glob '!Cargo.lock' --glob '!.env.example'; then
+          if git grep -nE 'sk-[A-Za-z0-9]{20,}' -- ':!Cargo.lock' ':!.env.example'; then
             echo 'possible API key is committed' >&2
             exit 1
           fi
@@ -103,7 +99,7 @@ jobs:
       - name: Windows issue #4 native paths
         if: runner.os == 'Windows'
         run: |
-          cargo test --locked --test config_roundtrip codex_config_windows_backslash_regression_issue_4
+          cargo test --locked --test config_roundtrip codex_config_round_trips_windows_path_matrix
           cargo test --locked --test path_matrix windows_root_checks_are_component_aware_and_case_insensitive
           cargo test --locked --test sandbox_paths windows_junction_and_unc_escape_are_rejected
           cargo test --locked --test sandbox_paths windows_unc_share_can_be_the_actual_output_capability_root

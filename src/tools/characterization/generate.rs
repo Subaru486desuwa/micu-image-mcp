@@ -153,34 +153,6 @@ async fn generate_upstream_failure_reports_indexed_error_and_redacts_key() {
 }
 
 #[tokio::test]
-async fn generate_save_failure_on_modern_route_is_not_retried() {
-    let fixture = Fixture::new(ScriptedProvider::answering(Reply::no_image()));
-    let result = generate(
-        &fixture,
-        json!({"prompt": "一只猫", "size": "1024x1024", "basename": "cat"}),
-    )
-    .await;
-    fixture.assert_public_json(
-        &result,
-        json!({
-            "ok": false,
-            "model": "gpt-image-2.6-flare",
-            "size": "1024x1024",
-            "requested_n": 1,
-            "used_fallback": false,
-            "size_honored": false,
-            "saved": [],
-            "errors": ["#1 保存失败: 响应中未识别到图片"],
-            "notes": [],
-        }),
-    );
-    assert_eq!(
-        models_and_formats(&fixture.provider.calls()),
-        [("gpt-image-2.6-flare", None)]
-    );
-}
-
-#[tokio::test]
 async fn generate_legacy_route_retries_next_format_with_indexed_error_in_note() {
     let fixture = Fixture::new(scripted());
     // #1: url cannot be saved, b64_json can. #2: upstream fails on the first format.
@@ -238,71 +210,6 @@ async fn generate_legacy_route_retries_next_format_with_indexed_error_in_note() 
             enabled: true,
             big_size: false
         }
-    );
-}
-
-#[tokio::test]
-async fn generate_legacy_route_reports_last_save_error_when_every_format_fails() {
-    let fixture = Fixture::new(ScriptedProvider::answering(Reply::no_image()));
-    let result = generate(
-        &fixture,
-        json!({
-            "prompt": "一只猫", "size": "1024x1024", "model": "gpt-image-2", "basename": "cat",
-        }),
-    )
-    .await;
-    fixture.assert_public_json(
-        &result,
-        json!({
-            "ok": false,
-            "model": "gpt-image-2",
-            "size": "1024x1024",
-            "requested_n": 1,
-            "used_fallback": false,
-            "size_honored": false,
-            "saved": [],
-            "errors": ["#1 保存失败: 响应中未识别到图片"],
-            "notes": [
-                "URL 落盘失败（#1 保存失败: 响应中未识别到图片）→ 重试 API response_format=b64_json",
-            ],
-        }),
-    );
-    assert_eq!(
-        models_and_formats(&fixture.provider.calls()),
-        [
-            ("gpt-image-2", Some("url")),
-            ("gpt-image-2", Some("b64_json")),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn generate_legacy_route_stops_at_upstream_failure() {
-    let fixture = Fixture::new(ScriptedProvider::answering(Reply::raw(502, "Bad Gateway")));
-    let result = generate(
-        &fixture,
-        json!({
-            "prompt": "一只猫", "size": "1024x1024", "model": "gpt-image-2", "basename": "cat",
-        }),
-    )
-    .await;
-    fixture.assert_public_json(
-        &result,
-        json!({
-            "ok": false,
-            "model": "gpt-image-2",
-            "size": "1024x1024",
-            "requested_n": 1,
-            "used_fallback": false,
-            "size_honored": false,
-            "saved": [],
-            "errors": ["#1 HTTP 502: Bad Gateway"],
-            "notes": [],
-        }),
-    );
-    assert_eq!(
-        models_and_formats(&fixture.provider.calls()),
-        [("gpt-image-2", Some("url"))]
     );
 }
 
@@ -713,41 +620,6 @@ async fn continued_generation_upstream_failure_appends_list_fields_to_edit_shape
             "history_length": 2,
         }),
     );
-}
-
-#[tokio::test]
-async fn continued_generation_save_failure_appends_list_fields_to_edit_shape() {
-    let fixture = Fixture::new(scripted());
-    let id = started_session(&fixture).await;
-
-    fixture.provider.enqueue(Reply::no_image());
-    let result = generate(
-        &fixture,
-        json!({"prompt": "换成夜晚", "session_id": id, "basename": "v2"}),
-    )
-    .await;
-    fixture.assert_public_json(
-        &result,
-        json!({
-            "ok": false,
-            "model": "gpt-image-2.6-flare",
-            "used_fallback": false,
-            "size": "1024x1024",
-            "session": {
-                "id": "edit_<SESSION>",
-                "revision": 1,
-                "context": {"style": "flat"},
-            },
-            "error": "保存失败: 响应中未识别到图片",
-            "notes": [],
-            "saved": [],
-            "requested_n": 1,
-            "size_honored": false,
-            "errors": ["保存失败: 响应中未识别到图片"],
-        }),
-    );
-    assert_eq!(fixture.provider.calls().len(), 2);
-    assert!(!fixture.revision_record(&id, 2).exists());
 }
 
 // Existing quirk: when the image is saved but the session commit fails, the

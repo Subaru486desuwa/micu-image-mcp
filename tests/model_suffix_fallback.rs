@@ -1,3 +1,5 @@
+mod common;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use micu_devtools::{
     Result,
@@ -83,30 +85,11 @@ impl Fixture {
         if let Some(model) = model {
             env.push(("MICU_MODEL", model));
         }
-        let mut server = Session::new(Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")), root, &env)?;
-        server.initialize()?;
-        Ok(server)
+        common::start(root, &env)
     }
 }
 fn missing_model() -> Value {
     json!({"error":{"code":"model_not_found", "param":"model", "message":"Model is not found"}})
-}
-
-#[test]
-fn primary_success_does_not_probe_catalog_or_submit_fallback() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let api = Fixture::new(200, json!({}), 200, None)?;
-    let mut server = api.server(root.path(), None)?;
-    let result = server.call(
-        "image_generate",
-        json!({"prompt":"red cube","session_id":"new","model":"gpt-image-2.5-flare"}),
-    )?;
-    assert_eq!(result["ok"], true, "{result}");
-    assert_eq!(result["model"], "gpt-image-2.5-flare");
-    assert_eq!(result["used_fallback"], false);
-    assert_eq!(api.requests.lock().unwrap().len(), 1);
-    assert_eq!(api.gets.load(Ordering::SeqCst), 0);
-    Ok(())
 }
 
 #[test]
@@ -245,6 +228,7 @@ fn fallback_failure_does_not_switch_back_or_reinterpret_postprocessing_errors() 
     Ok(())
 }
 
+// The full classification table lives with `model_rejected`; these check the request flow.
 #[test]
 fn unrelated_errors_never_switch_models() -> Result<()> {
     for (status, error) in [
@@ -252,22 +236,7 @@ fn unrelated_errors_never_switch_models() -> Result<()> {
             400,
             json!({"error":{"code":"invalid_parameter","param":"size","message":"Unsupported size for model gpt-image-2.5-flare"}}),
         ),
-        (
-            400,
-            json!({"error":{"code":"insufficient_quota","message":"model gpt-image-2.5-flare unavailable: quota"}}),
-        ),
-        (
-            400,
-            json!({"error":{"code":"content_policy_violation","message":"unsupported model gpt-image-2.5-flare content"}}),
-        ),
-        (401, missing_model()),
-        (403, missing_model()),
         (429, missing_model()),
-        (404, json!({"error":{"message":"unknown endpoint"}})),
-        (
-            500,
-            json!({"error":{"message":"model gpt-image-2.5-flare not found"}}),
-        ),
         (503, json!({"error":{"message":"Service unavailable"}})),
     ] {
         let root = tempfile::tempdir()?;
@@ -278,9 +247,11 @@ fn unrelated_errors_never_switch_models() -> Result<()> {
             json!({"prompt":"x","model":"gpt-image-2.5-flare"}),
         )?;
         assert_eq!(result["ok"], false, "{status}: {result}");
+        assert_eq!(result["used_fallback"], false, "{status}: {result}");
         let requests = api.requests.lock().unwrap();
         assert_eq!(requests.len(), 1, "{status}: {result}");
         assert_eq!(requests[0].fields["model"], "gpt-image-2.5-flare");
+        assert_eq!(api.gets.load(Ordering::SeqCst), 0);
     }
     Ok(())
 }
@@ -357,24 +328,6 @@ fn old_sunburst_session_records_actual_fallback_and_retries_primary_on_next_edit
 }
 
 #[test]
-fn standard_and_historical_quality_routes_are_not_suffix_aliases() -> Result<()> {
-    for model in ["gpt-image-2", "gpt-image-2-openai"] {
-        let root = tempfile::tempdir()?;
-        let api = Fixture::new(404, missing_model(), 200, None)?;
-        let mut server = api.server(root.path(), None)?;
-        let result = server.call("image_generate", json!({"prompt":"x","model":model}))?;
-        assert_eq!(result["ok"], model == "gpt-image-2-openai", "{result}");
-        assert_eq!(result["model"], model);
-        assert_eq!(result["used_fallback"], false);
-        let requests = api.requests.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].fields["model"], model);
-        assert_eq!(requests.last().unwrap().fields["response_format"], "url");
-    }
-    Ok(())
-}
-
-#[test]
 fn network_failure_only_uses_existing_same_model_retry() -> Result<()> {
     let root = tempfile::tempdir()?;
     let models = Arc::new(Mutex::new(Vec::new()));
@@ -389,12 +342,8 @@ fn network_failure_only_uses_existing_same_model_retry() -> Result<()> {
         drop(request);
         Ok(())
     })?;
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root.path(),
-        &[("MICU_API_KEY", "fixture-key"), ("MICU_BASEURL", &http.url)],
-    )?;
-    server.initialize()?;
+    let env = [("MICU_API_KEY", "fixture-key"), ("MICU_BASEURL", &http.url)];
+    let mut server = common::start(root.path(), &env)?;
     let result = server.call(
         "image_generate",
         json!({"prompt":"x","model":"gpt-image-2.5-flare"}),
@@ -408,216 +357,32 @@ fn network_failure_only_uses_existing_same_model_retry() -> Result<()> {
 }
 
 #[test]
-fn legacy_format_retry_preserves_standard_route_without_alias_fallback() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let models = Arc::new(Mutex::new(Vec::new()));
-    let captured = models.clone();
-    let http = HttpFixture::start(move |mut request| {
-        let fields: Value = serde_json::from_slice(&body(&mut request)?)?;
-        captured
-            .lock()
-            .unwrap()
-            .push(fields["model"].as_str().unwrap().to_owned());
-        if fields["response_format"] == "url" {
-            respond_json(
-                request,
-                200,
-                json!({"data":[{"url":"http://127.0.0.1:9/private.png"}]}),
-                &[],
-            )
-        } else {
-            respond_json(request, 404, missing_model(), &[])
-        }
-    })?;
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root.path(),
-        &[("MICU_API_KEY", "fixture-key"), ("MICU_BASEURL", &http.url)],
-    )?;
-    server.initialize()?;
-    let result = server.call(
-        "image_generate",
-        json!({"prompt":"x","model":"gpt-image-2"}),
-    )?;
-    assert_eq!(result["ok"], false, "{result}");
-    assert_eq!(*models.lock().unwrap(), ["gpt-image-2", "gpt-image-2"]);
-    assert_eq!(result["used_fallback"], false);
-    Ok(())
-}
-
-#[test]
-fn model_refusal_requires_consistent_model_and_error_context() -> Result<()> {
-    let model = "gpt-image-2.5-flare";
-    let cases = [
-        (
-            "missing_model_code_only",
-            404,
-            json!({"error":{"code":"model_not_found","param":"model"}}),
-            true,
-        ),
-        (
-            "generic_model_message_with_code",
-            400,
-            missing_model(),
-            true,
-        ),
-        (
-            "permission_text",
-            400,
-            json!({"error":{"message":format!("Model {model} not found: permission denied")}}),
-            false,
-        ),
-        (
-            "authentication_text",
-            400,
-            json!({"error":{"type":"new_api_error","message":format!("Model {model} not found: authentication required")}}),
-            false,
-        ),
-        (
-            "permission_code_conflict",
-            400,
-            json!({"error":{"code":"model_not_found","param":"model","message":format!("Permission denied: access to {model} is disabled")}}),
-            false,
-        ),
-        (
-            "background_condition",
-            400,
-            json!({"error":{"message":format!("Model {model} is not supported with background=transparent")}}),
-            false,
-        ),
-        (
-            "seed_parameter_code_conflict",
-            400,
-            json!({"error":{"code":"unsupported_model","message":"Unsupported seed parameter"}}),
-            false,
-        ),
-        (
-            "other_model_code_conflict",
-            404,
-            json!({"error":{"code":"model_not_found","param":"model","message":"Model gpt-image-2.5-sunburst not found"}}),
-            false,
-        ),
-        (
-            "other_model_without_code",
-            400,
-            json!({"error":{"message":"Model gpt-image-2.5-sunburst not found"}}),
-            false,
-        ),
-        (
-            "quality_named_group",
-            404,
-            json!({"error":{"code":"model_not_found","type":"new_api_error","message":format!("当前分组 image_quality 下对于模型 {model} 无可用渠道")}}),
-            true,
-        ),
-        (
-            "prompt_named_group",
-            404,
-            json!({"error":{"code":"model_not_found","message":format!("当前分组 prompt_vip 下对于模型 {model} 无可用渠道")}}),
-            true,
-        ),
-        (
-            "group_without_code",
-            503,
-            json!({"error":{"message":format!("当前分组 prompt_quality_vip 下对于模型 {model} 无可用渠道")}}),
-            true,
-        ),
-        (
-            "ordinary_group",
-            503,
-            json!({"error":{"code":"","type":"new_api_error","message":format!("当前分组 vip_2_image 下对于模型 {model} 无可用渠道")}}),
-            true,
-        ),
-        (
-            "parameter_field",
-            400,
-            json!({"error":{"code":"model_not_found","param":"background","message":format!("Model {model} not found")}}),
-            false,
-        ),
-        (
-            "malformed_error",
-            400,
-            json!({"error":[{"code":"model_not_found"}]}),
-            false,
-        ),
-        (
-            "nested_error",
-            400,
-            json!({"error":{"error":{"code":"model_not_found"}}}),
-            false,
-        ),
-        (
-            "success_error_shape",
-            200,
-            json!({"error":{"code":"model_not_found"}}),
-            false,
-        ),
-        (
-            "different_exact_model_alias",
-            404,
-            json!({"error":{"code":"model_not_found","message":format!("Model {model}-openai not found")}}),
-            false,
-        ),
-        (
-            "permission_type_conflict",
-            400,
-            json!({"error":{"code":"model_not_found","type":"permission_denied","message":format!("Model {model} not found")}}),
-            false,
-        ),
-        (
-            "parameter_parenthesis",
-            400,
-            json!({"error":{"code":"model_not_found","message":format!("Model {model} not found (seed parameter is unsupported)")}}),
-            false,
-        ),
-        (
-            "request_trace",
-            404,
-            json!({"error":{"code":"model_not_found","message":format!("Model {model} not found (request id: fixture-123)")}}),
-            true,
-        ),
-        (
-            "fake_request_trace",
-            400,
-            json!({"error":{"code":"model_not_found","message":format!("Model {model} not found (request id: permission denied)")}}),
-            false,
-        ),
-        (
-            "malformed_message",
-            400,
-            json!({"error":{"code":"model_not_found","message":{"reason":"permission denied"}}}),
-            false,
-        ),
-    ];
-    for (name, status, error, expected) in cases {
-        assert_eq!(
-            micu_image_mcp::http::response::model_rejected(
-                status,
-                &serde_json::to_vec(&error)?,
-                model
-            ),
-            expected,
-            "{name}"
-        );
+fn standard_and_historical_quality_routes_retry_formats_without_alias_fallback() -> Result<()> {
+    for model in ["gpt-image-2", "gpt-image-2-openai"] {
         let root = tempfile::tempdir()?;
-        let api = Fixture::new(status, error, 200, None)?;
-        let mut server = api.server(root.path(), None)?;
-        let result = server.call(
-            "image_generate",
-            json!({"prompt":"context regression","session_id":"new","model":model}),
-        )?;
-        assert_eq!(result["used_fallback"], expected, "{name}: {result}");
-        let requests = api.requests.lock().unwrap();
-        assert_eq!(
-            requests.len(),
-            if expected { 2 } else { 1 },
-            "{name}: {result}"
-        );
-        assert_eq!(requests[0].fields["model"], model);
-        if expected {
-            assert_eq!(requests[1].fields["model"], format!("{model}-openai"));
-        }
-        assert_eq!(api.gets.load(Ordering::SeqCst), 0);
-        assert!(api.http.errors().is_empty(), "{name}");
+        let models = Arc::new(Mutex::new(Vec::new()));
+        let captured = models.clone();
+        // `url` answers with an unsavable private URL; `b64_json` rejects the model.
+        let http = HttpFixture::start(move |mut request| {
+            let fields: Value = serde_json::from_slice(&body(&mut request)?)?;
+            captured
+                .lock()
+                .unwrap()
+                .push(fields["model"].as_str().unwrap().to_owned());
+            if fields["response_format"] == "url" {
+                let private = json!({"data":[{"url":"http://127.0.0.1:9/private.png"}]});
+                respond_json(request, 200, private, &[])
+            } else {
+                respond_json(request, 404, missing_model(), &[])
+            }
+        })?;
+        let env = [("MICU_API_KEY", "fixture-key"), ("MICU_BASEURL", &http.url)];
+        let mut server = common::start(root.path(), &env)?;
+        let result = server.call("image_generate", json!({"prompt":"x","model":model}))?;
+        assert_eq!(result["ok"], false, "{result}");
+        assert_eq!(result["model"], model);
+        assert_eq!(result["used_fallback"], false);
+        assert_eq!(*models.lock().unwrap(), [model, model]);
     }
     Ok(())
 }

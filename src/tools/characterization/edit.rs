@@ -153,32 +153,6 @@ async fn edit_upstream_failure_redacts_the_override_key() {
 }
 
 #[tokio::test]
-async fn edit_save_failure_on_modern_route_is_not_retried() {
-    let fixture = Fixture::new(ScriptedProvider::answering(Reply::no_image()));
-    let source = fixture.input("source.png", &rgb_32x24_png());
-    let result = edit(
-        &fixture,
-        json!({"prompt": "换背景", "image_path": source, "basename": "edited"}),
-    )
-    .await;
-    fixture.assert_public_json(
-        &result,
-        json!({
-            "ok": false,
-            "model": "gpt-image-2.6-sunburst",
-            "used_fallback": false,
-            "size": "1024x1024",
-            "error": "保存失败: 响应中未识别到图片",
-            "notes": [],
-        }),
-    );
-    assert_eq!(
-        models_and_formats(&fixture.provider.calls()),
-        [("gpt-image-2.6-sunburst", None)]
-    );
-}
-
-#[tokio::test]
 async fn edit_legacy_route_retries_next_format_and_carries_model_and_fallback() {
     let fixture = Fixture::new(scripted());
     let source = fixture.input("source.png", &rgb_32x24_png());
@@ -246,6 +220,16 @@ async fn edit_validation_error_has_error_and_errors() {
             "ok": false,
             "error": "单次编辑或新会话需要 image_path；已有会话可自动使用上一版本",
             "errors": ["单次编辑或新会话需要 image_path；已有会话可自动使用上一版本"],
+        }),
+    );
+    let missing = fixture.root.join("input").join("missing.png");
+    let result = edit(&fixture, json!({"prompt": "换背景", "image_path": missing})).await;
+    fixture.assert_public_json(
+        &result,
+        json!({
+            "ok": false,
+            "error": "image_path 不存在: <TMP>/input/missing.png",
+            "errors": ["image_path 不存在: <TMP>/input/missing.png"],
         }),
     );
     assert!(fixture.provider.calls().is_empty());
@@ -399,6 +383,17 @@ async fn edit_session_upstream_failure_reports_unchanged_session() {
         }),
     );
     assert!(!fixture.revision_record(&id, 2).exists());
+
+    // The next round continues from revision 1 without the failed instruction or context.
+    fixture.provider.enqueue(Reply::image(&rgb_32x24_png()));
+    let next = edit(&fixture, json!({"prompt": "下一轮", "session_id": id})).await;
+    assert_eq!(next["session"]["revision"], 2, "{next}");
+    assert_eq!(next["session"]["context"], json!({"identity": "same face"}));
+    let prompt = &fixture.provider.calls()[2].prompt;
+    assert!(
+        !prompt.contains("失败的一轮") && !prompt.contains("\"other\""),
+        "{prompt}"
+    );
 }
 
 #[tokio::test]

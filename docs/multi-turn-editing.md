@@ -107,28 +107,19 @@ cargo test --locked --all-targets --all-features
 
 测试通过真实 MCP STDIO 与本地 HTTP 替身检查首次生成记忆、跨工具连续调用、进程重启恢复、
 上游输入图哈希、上下文继承与覆盖、失败不推进、分支与独立会话隔离、
-重启恢复、会话锁、凭据脱敏和路径边界。完整仓库检查另有用于旧实现兼容的 Python 测试。
+重启恢复、会话锁、凭据脱敏和路径边界。
 
 视觉验收应连续检查：原图 → 修改背景 → 修改人物内容；最后一轮需要保留前一轮背景、
 人物身份和构图。离线测试证明请求与状态正确，视觉效果需要单独授权的在线验证。
 
-仓库提供 Rust 验收程序，发起三次图片工具调用，从首次生成建立会话，并在每轮之间重启 MCP：
-
-```bash
-cargo build --locked --bin micu-image-mcp
-MICU_RUN_LIVE_TESTS=1 cargo run --locked --example live_edit_session -- /tmp/micu-edit-acceptance
-```
-
-程序读取 `MICU_API_KEY`；没有配置时使用隐藏终端输入。只连接固定的米醋地址，凭据不进入
-命令行参数或报告。结果与 `live-report.json` 保存到指定目录；程序完成后仍需查看图片验收。
+仓库内没有在线连续编辑验收入口；原先的 Rust 验收程序已于 2026-12 删除。需要视觉验收时，
+须另行获得付费授权，在真实客户端中依次调用生成与两轮编辑，每轮之间重新连接 MCP，再人工查看图片。
 
 2026-10-07 的旧版验收程序在 Osaka 完成了 1K 原图生成、海边背景编辑、重启后的蓝衣编辑，人物与
 海边背景保持一致。该次米醋接口对 GPT Image 2.5 的 `quality=high` 返回 HTTP 400，明确要求
 `low`；验收程序因此默认使用 `low`。这是本次上游线路的实际限制，生产工具仍保留原有参数范围。
-程序可通过 `MICU_LIVE_QUALITY`、`MICU_LIVE_GENERATE_MODEL` 和 `MICU_LIVE_EDIT_MODEL` 指定
-后续验收参数。设置 `MICU_LIVE_CHECK_MODELS=1` 时只查询可用模型，不发起图片请求。
 
-新版程序改为从首次生成开始记忆。2026-10-09 已使用主站、Flare、quality=low 验证生成起始会话及两轮连续编辑，每轮重启 MCP；图片视觉检查通过。
+当时的新版程序改为从首次生成开始记忆。2026-10-09 已使用主站、Flare、quality=low 验证生成起始会话及两轮连续编辑，每轮重启 MCP；图片视觉检查通过。
 
 2026-10-09 在 Osaka（Linux）完成本轮验证：Python 离线套件 400 passed / 5 skipped，
 Rust 全量 90 项通过，`cargo fmt --check`、严格 Clippy、二进制构建和 `git diff --check` 通过。

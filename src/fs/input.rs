@@ -8,7 +8,10 @@ use std::{
 use cap_std::{ambient_authority, fs::Dir};
 use image::ImageFormat;
 
-use crate::config::{AppPaths, PathError, PathPolicy};
+use crate::{
+    config::{AppPaths, PathError, PathPolicy},
+    domain::python_string_repr,
+};
 
 use super::image::{format_name, has_gif_header, inspect_image_file};
 
@@ -52,11 +55,7 @@ pub fn validate_input_image(
         if matches!(error, PathError::OutsideRoot { .. }) && !Path::new(path).exists() {
             format!("{label} 不存在: {path}")
         } else if let Some(root) = policy.input_root() {
-            format!(
-                "{label} 必须在 MICU_INPUT_ROOT={} 之下（已启用输入路径白名单）；收到 {}",
-                root.display(),
-                python_string_repr(path)
-            )
+            input_root_error(label, root, path)
         } else {
             error.to_string()
         }
@@ -204,9 +203,4 @@ fn input_root_error(label: &str, root: &Path, raw: &str) -> String {
         root.display(),
         python_string_repr(raw)
     )
-}
-
-fn python_string_repr(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
-    format!("'{escaped}'")
 }

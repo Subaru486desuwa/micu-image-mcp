@@ -1,3 +1,5 @@
+mod common;
+
 use micu_devtools::{Result, stdio::isolated_command};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -6,7 +8,7 @@ use std::{fs, path::Path};
 fn invalid_key_is_rejected_before_installer_writes_configuration() -> Result<()> {
     let root = tempfile::tempdir()?;
     let secret = "not-a-valid-fixture-secret";
-    let output = isolated_command(Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")), root.path())
+    let output = isolated_command(common::binary(), root.path())
         .env("MICU_API_KEY", secret)
         .args(["install", "--yes"])
         .output()?;
@@ -20,7 +22,7 @@ fn invalid_key_is_rejected_before_installer_writes_configuration() -> Result<()>
 #[test]
 fn actual_install_doctor_and_reset_preserve_other_configuration_and_back_up_files() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let binary = Path::new(env!("CARGO_BIN_EXE_micu-image-mcp"));
+    let binary = common::binary();
     fs::create_dir(root.path().join(".codex"))?;
     fs::write(
         root.path().join(".claude.json"),
@@ -84,7 +86,7 @@ fn actual_install_doctor_and_reset_preserve_other_configuration_and_back_up_file
 #[test]
 fn dev_install_is_the_explicit_opt_out_from_a_stable_binary() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let binary = Path::new(env!("CARGO_BIN_EXE_micu-image-mcp"));
+    let binary = common::binary();
     let output = isolated_command(binary, root.path())
         .args(["install", "--yes", "--no-claude", "--dev", "--binary-path"])
         .arg(binary)

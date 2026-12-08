@@ -14,13 +14,10 @@ fn lock_probe_child() {
     let path = std::env::var_os("MICU_LOCK_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| panic!("MICU_LOCK_PATH is required"));
-    let runtime = tokio::runtime::Runtime::new().unwrap_or_else(|error| panic!("{error}"));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async move {
         let gate = BigRequestGate::new(path);
-        let _guard = gate
-            .acquire(&mut Vec::new())
-            .await
-            .unwrap_or_else(|error| panic!("{error}"));
+        let _guard = gate.acquire(&mut Vec::new()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(400)).await;
     });
 }
@@ -30,24 +27,24 @@ fn separate_processes_serialize_on_the_same_lock_file() {
     if std::env::var("MICU_LOCK_CHILD").ok().as_deref() == Some("1") {
         return;
     }
-    let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let temp = tempfile::tempdir().unwrap();
     let lock_path = temp.path().join("multiprocess.lock");
-    let executable = std::env::current_exe().unwrap_or_else(|error| panic!("{error}"));
+    let executable = std::env::current_exe().unwrap();
     let started = Instant::now();
     let mut first = Command::new(&executable)
         .args(["--exact", "lock_probe_child", "--nocapture"])
         .env("MICU_LOCK_CHILD", "1")
         .env("MICU_LOCK_PATH", &lock_path)
         .spawn()
-        .unwrap_or_else(|error| panic!("{error}"));
+        .unwrap();
     let mut second = Command::new(&executable)
         .args(["--exact", "lock_probe_child", "--nocapture"])
         .env("MICU_LOCK_CHILD", "1")
         .env("MICU_LOCK_PATH", &lock_path)
         .spawn()
-        .unwrap_or_else(|error| panic!("{error}"));
-    let first_status = first.wait().unwrap_or_else(|error| panic!("{error}"));
-    let second_status = second.wait().unwrap_or_else(|error| panic!("{error}"));
+        .unwrap();
+    let first_status = first.wait().unwrap();
+    let second_status = second.wait().unwrap();
     assert!(first_status.success() && second_status.success());
     assert!(
         started.elapsed() >= Duration::from_millis(750),

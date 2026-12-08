@@ -1,3 +1,5 @@
+mod common;
+
 use std::{collections::BTreeMap, fs, sync::Arc};
 
 use bytes::Bytes;
@@ -8,14 +10,10 @@ use micu_image_mcp::{
     fs::output_store::OutputStore,
 };
 
-fn path_text(path: &std::path::Path) -> String {
-    path.to_str()
-        .unwrap_or_else(|| panic!("test path must be Unicode"))
-        .to_owned()
-}
+use common::path_text;
 
 fn fixture() -> (tempfile::TempDir, AppPaths, OutputStore, Vec<u8>) {
-    let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let cwd = temp.path().join("cwd");
     let data = temp.path().join("data");
@@ -24,22 +22,22 @@ fn fixture() -> (tempfile::TempDir, AppPaths, OutputStore, Vec<u8>) {
         .path()
         .join(if cfg!(windows) { "micu.exe" } else { "micu" });
     for directory in [&home, &cwd, &data] {
-        fs::create_dir_all(directory).unwrap_or_else(|error| panic!("{error}"));
+        fs::create_dir_all(directory).unwrap();
     }
-    fs::write(&executable, b"binary").unwrap_or_else(|error| panic!("{error}"));
+    fs::write(&executable, b"binary").unwrap();
     let environment = EnvironmentSnapshot::from_map(BTreeMap::from([
         ("MICU_SAVE_DIR_ROOT".into(), path_text(&root)),
         ("MICU_SAVE_DIR".into(), path_text(&root)),
     ]));
-    let paths = AppPaths::resolve(&environment, PathSource::new(home, cwd, executable, data))
-        .unwrap_or_else(|error| panic!("{error}"));
-    let store = OutputStore::new(&paths).unwrap_or_else(|error| panic!("{error}"));
+    let paths =
+        AppPaths::resolve(&environment, PathSource::new(home, cwd, executable, data)).unwrap();
+    let store = OutputStore::new(&paths).unwrap();
 
     let image_path = temp.path().join("valid.png");
     RgbImage::from_pixel(32, 24, Rgb([1, 2, 3]))
         .save_with_format(&image_path, ImageFormat::Png)
-        .unwrap_or_else(|error| panic!("{error}"));
-    let image = fs::read(image_path).unwrap_or_else(|error| panic!("{error}"));
+        .unwrap();
+    let image = fs::read(image_path).unwrap();
     (temp, paths, store, image)
 }
 
@@ -53,15 +51,11 @@ fn rejected_traversal_and_root_prefix_confusion_have_no_outside_side_effect() {
         &path_text(&outside),
         &path_text(&outside.join("deep/new")),
     ] {
-        assert!(store.resolve_save_dir(Some(raw)).is_err(), "{raw}");
+        let error = store.resolve_save_dir(Some(raw)).err().unwrap_or_default();
+        assert!(error.contains("安全根目录"), "{raw}: {error}");
     }
     assert!(!outside.exists());
-    assert_eq!(
-        fs::read_dir(&paths.save_root)
-            .unwrap_or_else(|error| panic!("{error}"))
-            .count(),
-        0
-    );
+    assert_eq!(fs::read_dir(&paths.save_root).unwrap().count(), 0);
 }
 
 #[test]
@@ -69,7 +63,7 @@ fn unicode_nonexistent_deep_directory_is_created_inside_root() {
     let (_temp, paths, store, _) = fixture();
     let location = store
         .resolve_save_dir(Some("不存在/深层/米醋 图像"))
-        .unwrap_or_else(|error| panic!("{error}"));
+        .unwrap();
     assert!(location.absolute.is_dir());
     assert!(location.absolute.starts_with(&paths.save_root));
 }
@@ -90,7 +84,7 @@ fn concurrent_creation_of_the_same_directory_is_safe() {
             thread
                 .join()
                 .unwrap_or_else(|_| panic!("thread panicked"))
-                .unwrap_or_else(|error| panic!("{error}"))
+                .unwrap()
         })
         .collect::<Vec<_>>();
     assert!(resolved.iter().all(|item| item == &resolved[0]));
@@ -104,20 +98,15 @@ fn symlink_and_dangling_symlink_escape_are_rejected_without_creating_target() {
 
     let (temp, paths, store, _) = fixture();
     let outside = temp.path().join("outside");
-    fs::create_dir_all(&outside).unwrap_or_else(|error| panic!("{error}"));
+    fs::create_dir_all(&outside).unwrap();
     let link = paths.save_root.join("escape");
-    symlink(&outside, &link).unwrap_or_else(|error| panic!("{error}"));
+    symlink(&outside, &link).unwrap();
     assert!(store.resolve_save_dir(Some(&path_text(&link))).is_err());
-    assert_eq!(
-        fs::read_dir(&outside)
-            .unwrap_or_else(|error| panic!("{error}"))
-            .count(),
-        0
-    );
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 
     let missing_target = temp.path().join("must-not-be-created");
     let dangling = paths.save_root.join("dangling");
-    symlink(&missing_target, &dangling).unwrap_or_else(|error| panic!("{error}"));
+    symlink(&missing_target, &dangling).unwrap();
     assert!(store.resolve_save_dir(Some(&path_text(&dangling))).is_err());
     assert!(!missing_target.exists());
 }
@@ -128,13 +117,11 @@ async fn replacing_resolved_directory_with_symlink_cannot_redirect_final_image()
     use std::os::unix::fs::symlink;
 
     let (temp, _paths, store, image) = fixture();
-    let location = store
-        .resolve_save_dir(Some("race-target"))
-        .unwrap_or_else(|error| panic!("{error}"));
+    let location = store.resolve_save_dir(Some("race-target")).unwrap();
     let outside = temp.path().join("outside-race");
-    fs::create_dir_all(&outside).unwrap_or_else(|error| panic!("{error}"));
-    fs::remove_dir(&location.absolute).unwrap_or_else(|error| panic!("{error}"));
-    symlink(&outside, &location.absolute).unwrap_or_else(|error| panic!("{error}"));
+    fs::create_dir_all(&outside).unwrap();
+    fs::remove_dir(&location.absolute).unwrap();
+    symlink(&outside, &location.absolute).unwrap();
 
     let result = store
         .save_stream(
@@ -146,12 +133,7 @@ async fn replacing_resolved_directory_with_symlink_cannot_redirect_final_image()
         )
         .await;
     assert!(result.is_err());
-    assert_eq!(
-        fs::read_dir(&outside)
-            .unwrap_or_else(|error| panic!("{error}"))
-            .count(),
-        0
-    );
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 }
 
 #[cfg(windows)]
@@ -159,7 +141,7 @@ async fn replacing_resolved_directory_with_symlink_cannot_redirect_final_image()
 fn windows_junction_and_unc_escape_are_rejected() {
     let (temp, paths, store, _) = fixture();
     let outside = temp.path().join("outside-junction");
-    fs::create_dir_all(&outside).unwrap_or_else(|error| panic!("{error}"));
+    fs::create_dir_all(&outside).unwrap();
     let junction = paths.save_root.join("junction");
     let status = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
@@ -192,9 +174,9 @@ fn windows_unc_share_can_be_the_actual_output_capability_root() {
         }
     }
 
-    let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let temp = tempfile::tempdir().unwrap();
     let local_root = temp.path().join("UNC root 米醋");
-    fs::create_dir_all(&local_root).unwrap_or_else(|error| panic!("{error}"));
+    fs::create_dir_all(&local_root).unwrap();
     let share_name = format!("MicuMcp{}", std::process::id());
     let assignment = format!("{share_name}={}", path_text(&local_root));
     let status = std::process::Command::new("net")
@@ -212,20 +194,18 @@ fn windows_unc_share_can_be_the_actual_output_capability_root() {
     let data = temp.path().join("data");
     let executable = temp.path().join("micu.exe");
     for directory in [&home, &cwd, &data] {
-        fs::create_dir_all(directory).unwrap_or_else(|error| panic!("{error}"));
+        fs::create_dir_all(directory).unwrap();
     }
-    fs::write(&executable, b"binary").unwrap_or_else(|error| panic!("{error}"));
+    fs::write(&executable, b"binary").unwrap();
     let unc_root = format!(r"\\localhost\{share_name}");
     let environment = EnvironmentSnapshot::from_map(BTreeMap::from([
         ("MICU_SAVE_DIR_ROOT".into(), unc_root),
         ("MICU_SAVE_DIR".into(), "nested output".into()),
     ]));
-    let paths = AppPaths::resolve(&environment, PathSource::new(home, cwd, executable, data))
-        .unwrap_or_else(|error| panic!("{error}"));
-    let store = OutputStore::new(&paths).unwrap_or_else(|error| panic!("{error}"));
-    let output = store
-        .resolve_save_dir(Some("deeper/图片"))
-        .unwrap_or_else(|error| panic!("{error}"));
+    let paths =
+        AppPaths::resolve(&environment, PathSource::new(home, cwd, executable, data)).unwrap();
+    let store = OutputStore::new(&paths).unwrap();
+    let output = store.resolve_save_dir(Some("deeper/图片")).unwrap();
     assert!(paths.save_root.is_dir());
     assert!(paths.default_save_dir.is_dir());
     assert!(output.absolute.is_dir());

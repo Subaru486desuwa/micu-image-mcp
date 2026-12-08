@@ -25,39 +25,20 @@ where
         action: "定位 parent",
         detail: "配置路径没有 parent".into(),
     })?;
-    fs::create_dir_all(parent).map_err(|error| InstallError::ConfigIo {
-        action: "创建目录",
-        detail: error.to_string(),
-    })?;
+    fs::create_dir_all(parent).map_err(config_io("创建目录"))?;
     let mut temp = tempfile::Builder::new()
         .prefix(".micu-config-")
         .tempfile_in(parent)
-        .map_err(|error| InstallError::ConfigIo {
-            action: "创建临时文件",
-            detail: error.to_string(),
-        })?;
-    temp.write_all(bytes)
-        .map_err(|error| InstallError::ConfigIo {
-            action: "写临时文件",
-            detail: error.to_string(),
-        })?;
+        .map_err(config_io("创建临时文件"))?;
+    temp.write_all(bytes).map_err(config_io("写临时文件"))?;
     temp.as_file_mut()
         .flush()
-        .map_err(|error| InstallError::ConfigIo {
-            action: "flush 临时文件",
-            detail: error.to_string(),
-        })?;
+        .map_err(config_io("flush 临时文件"))?;
     temp.as_file_mut()
         .sync_all()
-        .map_err(|error| InstallError::ConfigIo {
-            action: "sync 临时文件",
-            detail: error.to_string(),
-        })?;
+        .map_err(config_io("sync 临时文件"))?;
     make_private_file(temp.path())?;
-    let written = fs::read_to_string(temp.path()).map_err(|error| InstallError::ConfigIo {
-        action: "重读临时文件",
-        detail: error.to_string(),
-    })?;
+    let written = fs::read_to_string(temp.path()).map_err(config_io("重读临时文件"))?;
     if let Err(error) = verify(&written) {
         return Err(InstallError::VerificationFailed {
             detail: error.to_string(),
@@ -80,6 +61,13 @@ where
         path: path.to_path_buf(),
         backup,
     })
+}
+
+pub(crate) fn config_io(action: &'static str) -> impl FnOnce(std::io::Error) -> InstallError {
+    move |error| InstallError::ConfigIo {
+        action,
+        detail: error.to_string(),
+    }
 }
 
 fn create_backup(path: &Path) -> Result<Option<PathBuf>, InstallError> {
@@ -108,12 +96,7 @@ fn create_backup(path: &Path) -> Result<Option<PathBuf>, InstallError> {
                 return Ok(Some(backup));
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(InstallError::ConfigIo {
-                    action: "创建备份",
-                    detail: error.to_string(),
-                });
-            }
+            Err(error) => return Err(config_io("创建备份")(error)),
         }
     }
     Err(InstallError::ConfigIo {
@@ -137,12 +120,8 @@ fn copy_new(source: &Path, destination: &Path) -> std::io::Result<()> {
 fn make_private_file(path: &Path) -> Result<(), InstallError> {
     use std::os::unix::fs::PermissionsExt;
 
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| {
-        InstallError::ConfigIo {
-            action: "设置 0600 权限",
-            detail: error.to_string(),
-        }
-    })
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        .map_err(config_io("设置 0600 权限"))
 }
 
 #[cfg(not(unix))]
@@ -154,10 +133,7 @@ fn make_private_file(_path: &Path) -> Result<(), InstallError> {
 fn sync_parent(parent: &Path) -> Result<(), InstallError> {
     File::open(parent)
         .and_then(|directory| directory.sync_all())
-        .map_err(|error| InstallError::ConfigIo {
-            action: "sync 配置目录",
-            detail: error.to_string(),
-        })
+        .map_err(config_io("sync 配置目录"))
 }
 
 #[cfg(not(unix))]

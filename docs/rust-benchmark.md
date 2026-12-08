@@ -1,6 +1,6 @@
 # Rust 重写基准
 
-本文记录 2026-09 的历史测量，保留当时 Python 工具命令供追溯。当前 Rust 工具使用 `cargo xtask runtime-benchmark`，见 [Rust-only 开发](rust-only-development.md)。
+本文记录 2026-09 的历史测量，保留当时 Python 工具命令供追溯。后来的 Rust 版 benchmark 已于 2026-12 删除，仓库内不再有性能测量入口，见 [Rust-only 开发](rust-only-development.md)。
 
 测试时间：2026-08-23 16:36 +08:00
 

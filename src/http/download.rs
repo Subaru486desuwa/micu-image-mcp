@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use async_trait::async_trait;
 use url::{Host, Url};
 
-use crate::config::Config;
+use crate::{config::Config, domain::python_string_repr};
 
 #[derive(Clone, Debug)]
 pub struct ResolvedDownload {
@@ -164,11 +164,6 @@ fn ipv6_in_network(ip: Ipv6Addr, network: Ipv6Addr, prefix: u32) -> bool {
     (u128::from(ip) & mask) == (u128::from(network) & mask)
 }
 
-fn python_string_repr(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
-    format!("'{escaped}'")
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -205,7 +200,7 @@ mod tests {
                 "oss.filenest.top".into(),
             ),
         ]))
-        .unwrap_or_else(|error| panic!("{error}"))
+        .unwrap()
     }
 
     #[test]
@@ -226,11 +221,11 @@ mod tests {
             "::ffff:127.0.0.1",
             "2001:db8::1",
         ] {
-            let ip = raw.parse().unwrap_or_else(|error| panic!("{error}"));
+            let ip = raw.parse().unwrap();
             assert!(ip_is_blocked(ip, Some("example.test"), &cfg), "{raw}");
         }
         for raw in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
-            let ip = raw.parse().unwrap_or_else(|error| panic!("{error}"));
+            let ip = raw.parse().unwrap();
             assert!(!ip_is_blocked(ip, Some("example.test"), &cfg), "{raw}");
         }
     }
@@ -249,17 +244,13 @@ mod tests {
     async fn url_validation_resolves_once_and_returns_addresses_for_pinning() {
         let calls = Arc::new(AtomicUsize::new(0));
         let resolver = FakeResolver {
-            answers: vec![
-                "93.184.216.34"
-                    .parse()
-                    .unwrap_or_else(|error| panic!("{error}")),
-            ],
+            answers: vec!["93.184.216.34".parse().unwrap()],
             calls: calls.clone(),
         };
         let resolved =
             validate_download_url(&config(), "https://images.example.test/x.png", &resolver)
                 .await
-                .unwrap_or_else(|error| panic!("{error}"));
+                .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(resolved.host, "images.example.test");
         assert_eq!(resolved.port, 443);
@@ -271,10 +262,8 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let resolver = FakeResolver {
             answers: vec![
-                "93.184.216.34"
-                    .parse()
-                    .unwrap_or_else(|error| panic!("{error}")),
-                "10.0.0.1".parse().unwrap_or_else(|error| panic!("{error}")),
+                "93.184.216.34".parse().unwrap(),
+                "10.0.0.1".parse().unwrap(),
             ],
             calls,
         };

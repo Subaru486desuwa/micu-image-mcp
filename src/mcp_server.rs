@@ -83,9 +83,7 @@ impl ServerHandler for MicuServer {
         context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, McpError>> + MaybeSendFuture + '_ {
         let mut result = ListToolsResult::with_all_items(self.tools.as_ref().clone());
-        if modern_cache_fields(&context) {
-            result = result.with_ttl_ms(0).with_cache_scope(CacheScope::Private);
-        }
+        (result.ttl_ms, result.cache_scope) = cache_fields(&context);
         std::future::ready(Ok(result))
     }
 
@@ -95,9 +93,7 @@ impl ServerHandler for MicuServer {
         context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListPromptsResult, McpError>> + MaybeSendFuture + '_ {
         let mut result = ListPromptsResult::default();
-        if modern_cache_fields(&context) {
-            result = result.with_ttl_ms(0).with_cache_scope(CacheScope::Private);
-        }
+        (result.ttl_ms, result.cache_scope) = cache_fields(&context);
         std::future::ready(Ok(result))
     }
 
@@ -107,9 +103,7 @@ impl ServerHandler for MicuServer {
         context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListResourcesResult, McpError>> + MaybeSendFuture + '_ {
         let mut result = ListResourcesResult::default();
-        if modern_cache_fields(&context) {
-            result = result.with_ttl_ms(0).with_cache_scope(CacheScope::Private);
-        }
+        (result.ttl_ms, result.cache_scope) = cache_fields(&context);
         std::future::ready(Ok(result))
     }
 
@@ -120,9 +114,7 @@ impl ServerHandler for MicuServer {
     ) -> impl Future<Output = Result<ListResourceTemplatesResult, McpError>> + MaybeSendFuture + '_
     {
         let mut result = ListResourceTemplatesResult::default();
-        if modern_cache_fields(&context) {
-            result = result.with_ttl_ms(0).with_cache_scope(CacheScope::Private);
-        }
+        (result.ttl_ms, result.cache_scope) = cache_fields(&context);
         std::future::ready(Ok(result))
     }
 
@@ -150,8 +142,12 @@ impl ServerHandler for MicuServer {
 
 // Modern clients require both cache fields even when caching is disabled. Older
 // handshakes retain the frozen wire shape; no session/image data enters a shared cache.
-fn modern_cache_fields(context: &RequestContext<RoleServer>) -> bool {
-    context.protocol_version() == Some(ProtocolVersion::V_2026_07_28)
+fn cache_fields(context: &RequestContext<RoleServer>) -> (Option<u64>, Option<CacheScope>) {
+    if context.protocol_version() == Some(ProtocolVersion::V_2026_07_28) {
+        (Some(0), Some(CacheScope::Private))
+    } else {
+        (None, None)
+    }
 }
 
 fn parse_parameters<T: DeserializeOwned>(name: &str, value: Value) -> Result<T, ToolFailure> {
@@ -184,10 +180,10 @@ mod tests {
 
     #[test]
     fn embedded_tool_catalog_matches_the_rust_contract() {
-        let catalog = load_tool_catalog().unwrap_or_else(|error| panic!("{error}"));
-        let actual = serde_json::to_value(&catalog).unwrap_or_else(|error| panic!("{error}"));
-        let fixture: Value = serde_json::from_str(include_str!("contracts/tool_contract.json"))
-            .unwrap_or_else(|error| panic!("{error}"));
+        let catalog = load_tool_catalog().unwrap();
+        let actual = serde_json::to_value(&catalog).unwrap();
+        let fixture: Value =
+            serde_json::from_str(include_str!("contracts/tool_contract.json")).unwrap();
         assert_eq!(actual, fixture["result"]["tools"]);
         assert_eq!(catalog.len(), 5);
     }

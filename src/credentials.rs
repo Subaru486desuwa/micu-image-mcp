@@ -70,7 +70,7 @@ impl CredentialReader for SystemCredentials {
     ) -> Result<Option<String>, CredentialStoreError> {
         #[cfg(target_os = "macos")]
         {
-            macos::read(None, service, account, interaction)
+            macos::read(service, account, interaction)
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -85,11 +85,6 @@ impl CredentialReader for SystemCredentials {
             }
         }
     }
-}
-
-/// Normal runtime lookup. On macOS this fails closed if UI cannot be disabled.
-pub fn load_api_key(service: &str, account: &str) -> Result<Option<String>, CredentialStoreError> {
-    SystemCredentials.read(service, account, CredentialInteraction::Forbidden)
 }
 
 /// Only for explicit, user-initiated installation or authorization.
@@ -141,7 +136,6 @@ mod macos {
     }
 
     pub(super) fn read(
-        keychain: Option<&SecKeychain>,
         service: &str,
         account: &str,
         interaction: CredentialInteraction,
@@ -158,40 +152,16 @@ mod macos {
         } else {
             None
         };
-        let default;
-        let keychain = match keychain {
-            Some(value) => value,
-            None => {
-                // Exactly the User domain used by apple-native-keyring-store.
-                default =
-                    SecKeychain::default_for_domain(SecPreferencesDomain::User).map_err(error)?;
-                &default
-            }
-        };
-        match find_generic_password(Some(std::slice::from_ref(keychain)), service, account) {
+        // Exactly the User domain used by apple-native-keyring-store.
+        let keychain =
+            SecKeychain::default_for_domain(SecPreferencesDomain::User).map_err(error)?;
+        match find_generic_password(Some(std::slice::from_ref(&keychain)), service, account) {
             Ok((bytes, _)) => String::from_utf8(bytes.to_owned()).map(Some).map_err(|_| {
                 CredentialStoreError::Read("凭据不是有效 UTF-8；请运行 credentials set".into())
             }),
             Err(value) if value.code() == -25300 => Ok(None),
             Err(value) => Err(error(value)),
         }
-    }
-}
-
-/// Explicit keychain adapter for isolated native acceptance; it shares the exact
-/// UI policy and lookup implementation used for the user's default keychain.
-#[cfg(target_os = "macos")]
-pub struct MacKeychainCredentials(pub security_framework::os::macos::keychain::SecKeychain);
-
-#[cfg(target_os = "macos")]
-impl CredentialReader for MacKeychainCredentials {
-    fn read(
-        &self,
-        service: &str,
-        account: &str,
-        interaction: CredentialInteraction,
-    ) -> Result<Option<String>, CredentialStoreError> {
-        macos::read(Some(&self.0), service, account, interaction)
     }
 }
 

@@ -35,26 +35,20 @@ impl PathSource {
         // Native Windows known-folder APIs ignore HOME/LOCALAPPDATA overrides.
         // Explicit offline contract mode uses the harness's isolated directories.
         let contract = std::env::var("MICU_CONTRACT_TESTING").as_deref() == Ok("1");
-        let home = if contract {
-            std::env::var_os("HOME")
+        let directory = |name: &str, native: fn() -> Option<PathBuf>| {
+            contract
+                .then(|| std::env::var_os(name))
+                .flatten()
                 .map(PathBuf::from)
-                .or_else(dirs::home_dir)
-        } else {
-            dirs::home_dir()
-        }
-        .ok_or(PathError::HomeUnavailable)?;
+                .or_else(native)
+        };
+        let home = directory("HOME", dirs::home_dir).ok_or(PathError::HomeUnavailable)?;
         let startup_cwd = std::env::current_dir()
             .map_err(|error| PathError::CurrentDirectory(error.to_string()))?;
         let executable = std::env::current_exe()
             .map_err(|error| PathError::CurrentExecutable(error.to_string()))?;
-        let data_local = if contract {
-            std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .or_else(dirs::data_local_dir)
-        } else {
-            dirs::data_local_dir()
-        }
-        .unwrap_or_else(|| home.join(".local/share"));
+        let data_local = directory("LOCALAPPDATA", dirs::data_local_dir)
+            .unwrap_or_else(|| home.join(".local/share"));
         Ok(Self::new(home, startup_cwd, executable, data_local))
     }
 }
@@ -121,25 +115,11 @@ impl AppPaths {
         if !source.executable.is_file() {
             return Err(PathError::ExecutableMissing);
         }
-        let home = fs::canonicalize(&source.home).map_err(|error| PathError::Canonicalize {
-            context: "home",
-            detail: error.to_string(),
-        })?;
-        let startup_cwd =
-            fs::canonicalize(&source.startup_cwd).map_err(|error| PathError::Canonicalize {
-                context: "startup cwd",
-                detail: error.to_string(),
-            })?;
-        let executable =
-            fs::canonicalize(&source.executable).map_err(|error| PathError::Canonicalize {
-                context: "current executable",
-                detail: error.to_string(),
-            })?;
+        let home = canonicalize(&source.home, "home")?;
+        let startup_cwd = canonicalize(&source.startup_cwd, "startup cwd")?;
+        let executable = canonicalize(&source.executable, "current executable")?;
         let data_local = if source.data_local.exists() {
-            fs::canonicalize(&source.data_local).map_err(|error| PathError::Canonicalize {
-                context: "data-local directory",
-                detail: error.to_string(),
-            })?
+            canonicalize(&source.data_local, "data-local directory")?
         } else {
             normalize_absolute(&source.data_local, "data-local directory")?
         };
@@ -153,11 +133,7 @@ impl AppPaths {
             context: "MICU_SAVE_DIR_ROOT",
             detail: error.to_string(),
         })?;
-        let save_root =
-            fs::canonicalize(&configured_root).map_err(|error| PathError::Canonicalize {
-                context: "MICU_SAVE_DIR_ROOT",
-                detail: error.to_string(),
-            })?;
+        let save_root = canonicalize(&configured_root, "MICU_SAVE_DIR_ROOT")?;
 
         let default_save_dir = match environment.get("MICU_SAVE_DIR") {
             Some(raw) => resolve_under_root(raw, &home, &save_root, "MICU_SAVE_DIR")?,
@@ -256,12 +232,8 @@ pub(crate) fn create_directory_within(
     let relative = candidate
         .strip_prefix(root)
         .map_err(|_| PathError::OutsideRoot { context })?;
-    let capability = Dir::open_ambient_dir(root, ambient_authority()).map_err(|error| {
-        PathError::Canonicalize {
-            context,
-            detail: error.to_string(),
-        }
-    })?;
+    let capability = Dir::open_ambient_dir(root, ambient_authority())
+        .map_err(|error| canonicalize_error(context, error))?;
     if !relative.as_os_str().is_empty() {
         capability
             .create_dir_all(relative)
@@ -270,10 +242,7 @@ pub(crate) fn create_directory_within(
                 detail: error.to_string(),
             })?;
     }
-    let canonical = fs::canonicalize(candidate).map_err(|error| PathError::Canonicalize {
-        context,
-        detail: error.to_string(),
-    })?;
+    let canonical = canonicalize(candidate, context)?;
     ensure_within(root, &canonical, context)?;
     Ok(canonical)
 }
@@ -317,19 +286,24 @@ fn create_windows_unc_directory(
                 });
             }
         }
-        let canonical = fs::canonicalize(&current).map_err(|error| PathError::Canonicalize {
-            context,
-            detail: error.to_string(),
-        })?;
+        let canonical = canonicalize(&current, context)?;
         ensure_within(root, &canonical, context)?;
         current = canonical;
     }
-    let canonical = fs::canonicalize(&current).map_err(|error| PathError::Canonicalize {
-        context,
-        detail: error.to_string(),
-    })?;
+    let canonical = canonicalize(&current, context)?;
     ensure_within(root, &canonical, context)?;
     Ok(canonical)
+}
+
+fn canonicalize(path: &Path, context: &'static str) -> Result<PathBuf, PathError> {
+    fs::canonicalize(path).map_err(|error| canonicalize_error(context, error))
+}
+
+fn canonicalize_error(context: &'static str, error: std::io::Error) -> PathError {
+    PathError::Canonicalize {
+        context,
+        detail: error.to_string(),
+    }
 }
 
 fn resolve_root(raw: &str, home: &Path, context: &'static str) -> Result<PathBuf, PathError> {
@@ -352,10 +326,7 @@ fn anchor_within_root(
     context: &'static str,
 ) -> Result<PathBuf, PathError> {
     if fs::symlink_metadata(candidate).is_ok() {
-        let canonical = fs::canonicalize(candidate).map_err(|error| PathError::Canonicalize {
-            context,
-            detail: error.to_string(),
-        })?;
+        let canonical = canonicalize(candidate, context)?;
         ensure_within(root, &canonical, context)?;
         return Ok(canonical);
     }
@@ -374,10 +345,7 @@ fn anchor_within_root(
             .parent()
             .ok_or(PathError::OutsideRoot { context })?;
     }
-    let mut anchored = fs::canonicalize(ancestor).map_err(|error| PathError::Canonicalize {
-        context,
-        detail: error.to_string(),
-    })?;
+    let mut anchored = canonicalize(ancestor, context)?;
     ensure_within(root, &anchored, context)?;
     for component in missing.into_iter().rev() {
         anchored.push(component);

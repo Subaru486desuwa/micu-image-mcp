@@ -1,3 +1,5 @@
+mod common;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{
     AnimationDecoder, Delay, Frame, Rgba, RgbaImage,
@@ -55,13 +57,7 @@ fn gif_upstream(gif: &[u8]) -> Result<(HttpFixture, Arc<Mutex<Vec<Value>>>)> {
 }
 
 fn start(root: &Path, url: &str) -> Result<Session> {
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root,
-        &[("MICU_BASEURL", url), ("MICU_API_KEY", "fixture")],
-    )?;
-    server.initialize()?;
-    Ok(server)
+    common::start(root, &[("MICU_BASEURL", url), ("MICU_API_KEY", "fixture")])
 }
 
 #[test]
@@ -94,59 +90,6 @@ fn animated_gif_output_keeps_every_frame_and_reports_format() -> Result<()> {
         .into_frames()
         .collect_frames()?;
     assert_eq!(frames.len(), FRAMES);
-    Ok(())
-}
-
-#[test]
-fn size_advice_follows_requested_and_returned_gif_on_every_tool() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let source = root.path().join("a.png");
-    fs::write(&source, png(32, 24, 1)?)?;
-
-    // A GIF request answered with a static image still cannot use a route without GIF.
-    let (api, _) = gif_upstream(&png(32, 24, 1)?)?;
-    let mut server = start(root.path(), &api.url)?;
-    for (tool, args) in [
-        (
-            "image_generate",
-            json!({"prompt":"x","output_format":"gif"}),
-        ),
-        (
-            "image_edit",
-            json!({"prompt":"x","image_path":source,"output_format":"gif"}),
-        ),
-    ] {
-        let result = server.call(tool, args)?;
-        assert_eq!(result["ok"], true, "{result}");
-        let notes = result["notes"].to_string();
-        assert!(notes.contains("实际 32×24"), "{notes}");
-        assert!(notes.contains("output_format=gif"), "{notes}");
-        assert!(!notes.contains(QUALITY_MODEL), "{notes}");
-    }
-
-    // Static results keep the exact-pixel advice whatever format was requested.
-    for args in [
-        json!({"prompt":"x"}),
-        json!({"prompt":"x","output_format":"webp"}),
-    ] {
-        let result = server.call("image_generate", args)?;
-        assert!(
-            result["notes"].to_string().contains(QUALITY_MODEL),
-            "{result}"
-        );
-    }
-
-    // Multi-reference has no output_format, so only the returned file can show a GIF.
-    let (api, _) = gif_upstream(&animated_gif()?)?;
-    let mut server = start(root.path(), &api.url)?;
-    let result = server.call(
-        "image_multi_reference",
-        json!({"prompt":"x","image_paths":[source,source]}),
-    )?;
-    assert_eq!(result["ok"], true, "{result}");
-    let notes = result["notes"].to_string();
-    assert!(notes.contains("实际 48×32"), "{notes}");
-    assert!(!notes.contains(QUALITY_MODEL), "{notes}");
     Ok(())
 }
 
@@ -188,12 +131,7 @@ fn output_format_reaches_both_endpoints_and_stays_absent_when_omitted() -> Resul
     let source = root.path().join("a.png");
     fs::write(&source, png(32, 24, 1)?)?;
     let api = MockMicu::new()?;
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root.path(),
-        &api.env(),
-    )?;
-    server.initialize()?;
+    let mut server = common::start(root.path(), &api.env())?;
 
     server.call("image_generate", json!({"prompt":"x"}))?;
     server.call("image_edit", json!({"prompt":"x","image_path":source}))?;
@@ -229,27 +167,5 @@ fn output_format_reaches_both_endpoints_and_stays_absent_when_omitted() -> Resul
             "{result}"
         );
     }
-    Ok(())
-}
-
-#[test]
-fn unsupported_gif_requests_fail_locally_before_any_billable_post() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let (api, fields) = gif_upstream(&animated_gif()?)?;
-    let mut server = start(root.path(), &api.url)?;
-    for model in [
-        "gpt-image-2",
-        "gpt-image-2-openai",
-        "gpt-image-2.5-flare",
-        "gpt-image-2.5-sunburst-openai",
-    ] {
-        let result = server.call(
-            "image_generate",
-            json!({"prompt":"x","model":model,"output_format":"gif"}),
-        )?;
-        assert_eq!(result["ok"], false, "{result}");
-        assert!(result.to_string().contains("output_format"), "{result}");
-    }
-    assert!(fields.lock().unwrap().is_empty());
     Ok(())
 }

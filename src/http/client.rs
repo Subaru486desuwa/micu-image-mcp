@@ -378,26 +378,17 @@ fn configured_client_builder(use_shell_proxy: bool) -> Result<ClientBuilder, Str
         return Ok(builder.no_proxy());
     }
     let no_proxy = NoProxy::from_env();
-    let http_proxy = proxy_environment_value(&["HTTP_PROXY", "http_proxy"]);
-    let https_proxy = proxy_environment_value(&["HTTPS_PROXY", "https_proxy"]);
-    let all_proxy = proxy_environment_value(&["ALL_PROXY", "all_proxy"]);
-    if let Some(value) = http_proxy {
-        let proxy = Proxy::http(value)
-            .map_err(|_| "HTTP_PROXY 配置无效".to_owned())?
-            .no_proxy(no_proxy.clone());
-        builder = builder.proxy(proxy);
-    }
-    if let Some(value) = https_proxy {
-        let proxy = Proxy::https(value)
-            .map_err(|_| "HTTPS_PROXY 配置无效".to_owned())?
-            .no_proxy(no_proxy.clone());
-        builder = builder.proxy(proxy);
-    }
-    if let Some(value) = all_proxy {
-        let proxy = Proxy::all(value)
-            .map_err(|_| "ALL_PROXY 配置无效".to_owned())?
-            .no_proxy(no_proxy);
-        builder = builder.proxy(proxy);
+    for (names, proxy) in [
+        (["HTTP_PROXY", "http_proxy"], Proxy::http as fn(String) -> _),
+        (["HTTPS_PROXY", "https_proxy"], Proxy::https),
+        (["ALL_PROXY", "all_proxy"], Proxy::all),
+    ] {
+        if let Some(value) = proxy_environment_value(&names) {
+            let proxy = proxy(value)
+                .map_err(|_| format!("{} 配置无效", names[0]))?
+                .no_proxy(no_proxy.clone());
+            builder = builder.proxy(proxy);
+        }
     }
     Ok(builder)
 }
@@ -471,8 +462,7 @@ mod tests {
 
     #[test]
     fn json_request_is_compact_literal_utf8() {
-        let bytes = json_request_bytes(&json!({"prompt": "一只猫", "n": 1}))
-            .unwrap_or_else(|error| panic!("{error}"));
+        let bytes = json_request_bytes(&json!({"prompt": "一只猫", "n": 1})).unwrap();
         assert!(
             bytes
                 .windows("一只猫".len())
@@ -480,7 +470,7 @@ mod tests {
         );
         assert!(!bytes.windows(2).any(|window| window == b"\\u"));
         assert_eq!(
-            serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|error| panic!("{error}")),
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
             json!({"prompt": "一只猫", "n": 1})
         );
     }
@@ -488,7 +478,7 @@ mod tests {
     #[test]
     fn authorization_header_is_constructed_only_from_secret_wrapper() {
         let key: SecretString = "sk-test-secret".into();
-        let header = bearer_header(&key).unwrap_or_else(|error| panic!("{error}"));
+        let header = bearer_header(&key).unwrap();
         assert_eq!(header.as_bytes(), b"Bearer sk-test-secret");
         assert!(!format!("{key:?}").contains("sk-test-secret"));
     }

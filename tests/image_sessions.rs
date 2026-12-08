@@ -1,3 +1,5 @@
+mod common;
+
 use micu_devtools::{
     Result,
     mock::{FIXTURE_KEY, MockMicu, sha256},
@@ -7,13 +9,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 fn server(root: &Path, api: &MockMicu) -> Result<Session> {
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root,
-        &api.env(),
-    )?;
-    server.initialize()?;
-    Ok(server)
+    common::start(root, &api.env())
 }
 
 #[test]
@@ -194,12 +190,7 @@ fn remembered_images_cannot_bypass_the_input_root_or_be_used_after_removal() -> 
         if restrict {
             env.push(("MICU_INPUT_ROOT", allowed.to_str().unwrap()));
         }
-        let mut server = Session::new(
-            Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-            root.path(),
-            &env,
-        )?;
-        server.initialize()?;
+        let mut server = common::start(root.path(), &env)?;
         let first = server.call(
             "image_generate",
             json!({"prompt":"portrait","session_id":"new"}),
@@ -233,7 +224,7 @@ fn remembered_images_cannot_bypass_the_input_root_or_be_used_after_removal() -> 
 fn stateless_sessions_survive_a_process_restart_without_initialize() -> Result<()> {
     let root = tempfile::tempdir()?;
     let api = MockMicu::new()?;
-    let binary = Path::new(env!("CARGO_BIN_EXE_micu-image-mcp"));
+    let binary = common::binary();
     let mut first = Session::new(binary, root.path(), &api.env())?;
     first.request("server/discover", json!({"_meta":latest_meta()}))?;
     let generated = tool_value(&first.request("tools/call",json!({"_meta":latest_meta(),"name":"image_generate","arguments":{"prompt":"STATELESS_ORIGINAL","session_id":"new"}}))?)?;

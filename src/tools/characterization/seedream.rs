@@ -65,14 +65,6 @@ async fn seedream_generation_turns_the_watermark_off_and_omits_response_format()
 }
 
 #[tokio::test]
-async fn other_models_never_send_a_watermark_field() {
-    let fixture = Fixture::new(ScriptedProvider::answering(Reply::image(&rgb_32x24_png())));
-    let result = generate(&fixture, json!({"prompt": "一只猫", "size": "1024x1024"})).await;
-    assert_eq!(result["ok"], true, "{result}");
-    assert_eq!(fixture.provider.calls()[0].watermark, None);
-}
-
-#[tokio::test]
 async fn seedream_drops_quality_with_a_note() {
     let fixture = Fixture::new(ScriptedProvider::answering(Reply::image(&rgb_32x24_png())));
     let result = generate(

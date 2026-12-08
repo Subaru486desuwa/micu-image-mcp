@@ -119,45 +119,6 @@ async fn batch_upstream_failure_takes_model_from_the_first_result() {
 }
 
 #[tokio::test]
-async fn batch_save_failure_reports_the_edit_failure_shape_per_item() {
-    let fixture = Fixture::new(ScriptedProvider::answering(Reply::no_image()));
-    let input = fixture.input("a.png", &rgb_32x24_png());
-    let result = batch_edit(
-        &fixture,
-        json!({"prompt": "素描风", "image_paths": [input]}),
-    )
-    .await;
-    fixture.assert_public_json(
-        &result,
-        json!({
-            "ok": false,
-            "model": "gpt-image-2.6-sunburst",
-            "used_fallback": false,
-            "size": "1024x1024",
-            "concurrency": 1,
-            "total": 1,
-            "succeeded": 0,
-            "failed": 1,
-            "results": [{
-                "ok": false,
-                "model": "gpt-image-2.6-sunburst",
-                "used_fallback": false,
-                "size": "1024x1024",
-                "error": "保存失败: 响应中未识别到图片",
-                "notes": [],
-                "index": 1,
-                "input": "<TMP>/input/a.png",
-            }],
-            "notes": [],
-        }),
-    );
-    assert_eq!(
-        models_and_formats(&fixture.provider.calls()),
-        [("gpt-image-2.6-sunburst", None)]
-    );
-}
-
-#[tokio::test]
 async fn batch_serial_route_mixes_results_and_reports_differing_models() {
     let fixture = Fixture::new(scripted());
     let first = fixture.input("a.png", &rgb_32x24_png());
@@ -244,7 +205,7 @@ async fn batch_serial_route_mixes_results_and_reports_differing_models() {
 
 #[tokio::test]
 async fn batch_items_report_validation_error_and_missing_key() {
-    let fixture = Fixture::with_api_key(scripted(), "");
+    let fixture = Fixture::with_environment(scripted(), &[("MICU_API_KEY", "")]);
     let missing = fixture
         .root
         .join("input")

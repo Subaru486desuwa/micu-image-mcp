@@ -131,23 +131,16 @@ fn reader_for(file: &File) -> Result<ImageReader<BufReader<File>>, String> {
 }
 
 fn decode_image(file: &File, label: &str) -> Result<(ImageFormat, (u32, u32)), String> {
-    let dimensions_reader = reader_for(file)
-        .map_err(|_| format!("{label} 无法完整解码（文件可能截断、损坏或格式标记错误）"))?;
-    let format = dimensions_reader
-        .format()
-        .ok_or_else(|| format!("{label} 无法完整解码（文件可能截断、损坏或格式标记错误）"))?;
-    let dimensions = dimensions_reader
-        .into_dimensions()
-        .map_err(|_| format!("{label} 无法完整解码（文件可能截断、损坏或格式标记错误）"))?;
+    let corrupt = || format!("{label} 无法完整解码（文件可能截断、损坏或格式标记错误）");
+    let dimensions_reader = reader_for(file).map_err(|_| corrupt())?;
+    let format = dimensions_reader.format().ok_or_else(corrupt)?;
+    let dimensions = dimensions_reader.into_dimensions().map_err(|_| corrupt())?;
     validate_decode_dimensions(dimensions.0, dimensions.1, label)?;
 
     let decoded = reader_for(file)
-        .and_then(|reader| {
-            reader
-                .decode()
-                .map_err(|error| format!("图片 decoder 错误: {error}"))
-        })
-        .map_err(|_| format!("{label} 无法完整解码（文件可能截断、损坏或格式标记错误）"))?;
+        .map_err(|_| corrupt())?
+        .decode()
+        .map_err(|_| corrupt())?;
     if decoded.dimensions() != dimensions {
         return Err(format!(
             "{label} 无法完整解码（文件尺寸在解码期间发生变化）"
@@ -213,7 +206,7 @@ pub(crate) fn format_name(format: ImageFormat) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::{borrow::Cow, collections::BTreeMap, fs};
+    use std::{borrow::Cow, collections::BTreeMap, fs, path::PathBuf};
 
     use image::{
         Delay, Frame, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage, codecs::gif::GifEncoder,
@@ -221,33 +214,49 @@ mod tests {
 
     use crate::{
         config::{PathPolicy, test_paths},
-        fs::input::{MAX_INPUT_FILE_BYTES, validate_input_image, validate_mask},
+        fs::input::{MAX_INPUT_FILE_BYTES, ValidatedImage, validate_input_image, validate_mask},
     };
 
     use super::*;
 
-    fn config(root: &std::path::Path) -> PathPolicy {
-        let paths = test_paths(
-            root,
-            BTreeMap::from([
-                (
-                    "MICU_SAVE_DIR_ROOT".into(),
-                    root.join("out").to_string_lossy().into_owned(),
-                ),
-                (
-                    "MICU_INPUT_ROOT".into(),
-                    root.join("input").to_string_lossy().into_owned(),
-                ),
-            ]),
-        );
-        PathPolicy::new(&paths)
+    /// An input root at `<temp>/input` and the policy that enforces it.
+    struct Inputs {
+        _temp: tempfile::TempDir,
+        dir: PathBuf,
+        policy: PathPolicy,
+    }
+
+    impl Inputs {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let dir = root.join("input");
+            fs::create_dir_all(&dir).unwrap();
+            let paths = test_paths(
+                root,
+                BTreeMap::from([
+                    (
+                        "MICU_SAVE_DIR_ROOT".into(),
+                        root.join("out").to_string_lossy().into_owned(),
+                    ),
+                    ("MICU_INPUT_ROOT".into(), dir.to_string_lossy().into_owned()),
+                ]),
+            );
+            Self {
+                policy: PathPolicy::new(&paths),
+                dir,
+                _temp: temp,
+            }
+        }
+
+        fn validate(&self, path: &std::path::Path, label: &str) -> Result<ValidatedImage, String> {
+            validate_input_image(&self.policy, &path.to_string_lossy(), label)
+        }
     }
 
     fn save_rgb(path: &std::path::Path, format: ImageFormat, width: u32, height: u32) {
         let image = RgbImage::from_pixel(width, height, Rgb([10, 20, 30]));
-        image
-            .save_with_format(path, format)
-            .unwrap_or_else(|error| panic!("{error}"));
+        image.save_with_format(path, format).unwrap();
     }
 
     fn gif_bytes(frames: u32) -> Vec<u8> {
@@ -271,8 +280,8 @@ mod tests {
     /// One indexed frame per `(left, width)`, drawn on a 16×16 canvas.
     fn gif_with_frames(frames: &[(u16, u16)]) -> Vec<u8> {
         let mut encoded = Vec::new();
-        let mut encoder = gif::Encoder::new(&mut encoded, 16, 16, &[0, 0, 0, 255, 255, 255])
-            .unwrap_or_else(|error| panic!("{error}"));
+        let mut encoder =
+            gif::Encoder::new(&mut encoded, 16, 16, &[0, 0, 0, 255, 255, 255]).unwrap();
         for &(left, width) in frames {
             let buffer = vec![0_u8; usize::from(width) * usize::from(width)];
             encoder
@@ -283,7 +292,7 @@ mod tests {
                     buffer: Cow::Owned(buffer),
                     ..gif::Frame::default()
                 })
-                .unwrap_or_else(|error| panic!("{error}"));
+                .unwrap();
         }
         drop(encoder);
         encoded
@@ -303,43 +312,32 @@ mod tests {
         assert_eq!(info.extension, "gif");
         assert_eq!(info.frame_count, Some(3));
         assert_eq!(info.dimensions, (16, 16));
-    }
-
-    #[test]
-    fn gif_truncated_after_the_first_frame_is_rejected() {
-        let bytes = gif_bytes(3);
-        let error = inspect_bytes(&bytes[..bytes.len() * 2 / 3]).unwrap_err();
-        assert!(error.contains("无法完整解码"), "{error}");
-    }
-
-    #[test]
-    fn gif_frame_budget_rejects_excess_frames() {
-        let error = inspect_bytes(&gif_bytes(MAX_GIF_FRAMES + 1)).unwrap_err();
-        assert!(error.contains("防解压炸弹"), "{error}");
-    }
-
-    #[test]
-    fn gif_frames_larger_than_the_canvas_are_rejected() {
-        for frames in [&[(0, 2_048)][..], &[(0, 16), (0, 2_048)]] {
-            let error = inspect_bytes(&gif_with_frames(frames)).unwrap_err();
-            assert!(error.contains("无法完整解码"), "{error}");
-        }
-    }
-
-    #[test]
-    fn gif_frames_extending_past_the_canvas_are_rejected() {
-        let error = inspect_bytes(&gif_with_frames(&[(0, 16), (8, 16)])).unwrap_err();
-        assert!(error.contains("无法完整解码"), "{error}");
-    }
-
-    #[test]
-    fn gif_sub_rectangle_frames_inside_the_canvas_stay_valid() {
+        // Sub-rectangle frames inside the canvas stay valid.
         let info = inspect_bytes(&gif_with_frames(&[(0, 16), (8, 8), (0, 4)])).unwrap();
         assert_eq!(info.frame_count, Some(3));
     }
 
     #[test]
-    fn gif_composition_budget_counts_canvas_pixels() {
+    fn gif_that_cannot_be_fully_decoded_is_rejected() {
+        let complete = gif_bytes(3);
+        for bytes in [
+            // Truncated after the first frame.
+            complete[..complete.len() * 2 / 3].to_vec(),
+            // Frames larger than the canvas.
+            gif_with_frames(&[(0, 2_048)]),
+            gif_with_frames(&[(0, 16), (0, 2_048)]),
+            // A frame extending past the canvas.
+            gif_with_frames(&[(0, 16), (8, 16)]),
+        ] {
+            let error = inspect_bytes(&bytes).unwrap_err();
+            assert!(error.contains("无法完整解码"), "{error}");
+        }
+    }
+
+    #[test]
+    fn gif_frame_and_composition_budgets_reject_bombs() {
+        let error = inspect_bytes(&gif_bytes(MAX_GIF_FRAMES + 1)).unwrap_err();
+        assert!(error.contains("防解压炸弹"), "{error}");
         assert!(!gif_budget_exceeded(1_024, (1_024, 1_024)));
         assert!(gif_budget_exceeded(1_025, (16, 16)));
         assert!(gif_budget_exceeded(65, (4_096, 4_096)));
@@ -347,121 +345,82 @@ mod tests {
 
     #[test]
     fn gif_input_is_rejected_from_its_header_before_any_frame_is_decoded() {
-        let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
-        let input = temp.path().join("input");
-        fs::create_dir_all(&input).unwrap_or_else(|error| panic!("{error}"));
+        let inputs = Inputs::new();
         // Everything after the logical screen descriptor is undecodable on purpose:
         // reaching the decoder would report a corrupt file instead of the format.
         let mut bytes = gif_bytes(1);
         bytes.truncate(16);
         bytes.resize(64, 0xff);
-        let path = input.join("animation.gif");
-        fs::write(&path, bytes).unwrap_or_else(|error| panic!("{error}"));
-        let error =
-            validate_input_image(&config(temp.path()), &path.to_string_lossy(), "image_path")
-                .err()
-                .unwrap_or_default();
+        let path = inputs.dir.join("animation.gif");
+        fs::write(&path, bytes).unwrap();
+        let error = inputs
+            .validate(&path, "image_path")
+            .err()
+            .unwrap_or_default();
         assert!(error.contains("格式 GIF 不受上游支持"), "{error}");
     }
 
     #[test]
     fn valid_images_follow_magic_not_extension_and_are_fully_decoded() {
-        let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
-        let input = temp.path().join("input");
-        fs::create_dir_all(&input).unwrap_or_else(|error| panic!("{error}"));
-        let path = input.join("actually-jpeg.png");
+        let inputs = Inputs::new();
+        let path = inputs.dir.join("actually-jpeg.png");
         save_rgb(&path, ImageFormat::Jpeg, 64, 48);
-        let validated =
-            validate_input_image(&config(temp.path()), &path.to_string_lossy(), "image_path")
-                .unwrap_or_else(|error| panic!("{error}"));
+        let validated = inputs.validate(&path, "image_path").unwrap();
         assert_eq!(validated.format, ImageFormat::Jpeg);
         assert_eq!(validated.mime, "image/jpeg");
         assert_eq!(validated.dimensions, (64, 48));
     }
 
     #[test]
-    fn truncated_spoofed_and_oversized_inputs_are_rejected_before_upload() {
-        let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
-        let input = temp.path().join("input");
-        fs::create_dir_all(&input).unwrap_or_else(|error| panic!("{error}"));
-        let valid = input.join("valid.png");
+    fn truncated_spoofed_oversized_and_bomb_inputs_are_rejected_before_upload() {
+        let inputs = Inputs::new();
+        let valid = inputs.dir.join("valid.png");
         save_rgb(&valid, ImageFormat::Png, 64, 48);
-        let mut bytes = fs::read(&valid).unwrap_or_else(|error| panic!("{error}"));
-        bytes.truncate(40);
-        let truncated = input.join("truncated.png");
-        fs::write(&truncated, bytes).unwrap_or_else(|error| panic!("{error}"));
-        assert!(
-            validate_input_image(
-                &config(temp.path()),
-                &truncated.to_string_lossy(),
-                "image_path"
-            )
-            .is_err_and(|error| error.contains("完整解码"))
-        );
-
-        let spoofed = input.join("spoofed.png");
-        fs::write(&spoofed, b"not an image but longer than sixteen bytes")
-            .unwrap_or_else(|error| panic!("{error}"));
-        assert!(
-            validate_input_image(
-                &config(temp.path()),
-                &spoofed.to_string_lossy(),
-                "image_path"
-            )
-            .is_err_and(|error| error.contains("magic 不匹配"))
-        );
-
-        let oversized = input.join("oversized.png");
-        let file = File::create(&oversized).unwrap_or_else(|error| panic!("{error}"));
-        file.set_len(MAX_INPUT_FILE_BYTES + 1)
-            .unwrap_or_else(|error| panic!("{error}"));
-        assert!(
-            validate_input_image(
-                &config(temp.path()),
-                &oversized.to_string_lossy(),
-                "image_path"
-            )
-            .is_err_and(|error| error.contains("超过单文件上限"))
-        );
-    }
-
-    #[test]
-    fn decoder_limits_reject_declared_bombs_before_allocating() {
-        let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
-        let input = temp.path().join("input");
-        fs::create_dir_all(&input).unwrap_or_else(|error| panic!("{error}"));
-        let path = input.join("bomb.png");
-        save_rgb(&path, ImageFormat::Png, 32, 24);
-        let mut bytes = fs::read(&path).unwrap_or_else(|error| panic!("{error}"));
-        bytes[16..20].copy_from_slice(&100_000_u32.to_be_bytes());
-        bytes[20..24].copy_from_slice(&100_000_u32.to_be_bytes());
-        fs::write(&path, bytes).unwrap_or_else(|error| panic!("{error}"));
-        assert!(
-            validate_input_image(&config(temp.path()), &path.to_string_lossy(), "image_path")
-                .is_err_and(|error| error.contains("防解压炸弹"))
-        );
+        let bytes = fs::read(&valid).unwrap();
+        let truncated = inputs.dir.join("truncated.png");
+        fs::write(&truncated, &bytes[..40]).unwrap();
+        let spoofed = inputs.dir.join("spoofed.png");
+        fs::write(&spoofed, b"not an image but longer than sixteen bytes").unwrap();
+        let oversized = inputs.dir.join("oversized.png");
+        File::create(&oversized)
+            .unwrap()
+            .set_len(MAX_INPUT_FILE_BYTES + 1)
+            .unwrap();
+        // A PNG header that declares 100000x100000 pixels.
+        let bomb = inputs.dir.join("bomb.png");
+        save_rgb(&bomb, ImageFormat::Png, 32, 24);
+        let mut declared = fs::read(&bomb).unwrap();
+        declared[16..20].copy_from_slice(&100_000_u32.to_be_bytes());
+        declared[20..24].copy_from_slice(&100_000_u32.to_be_bytes());
+        fs::write(&bomb, declared).unwrap();
+        for (path, reason) in [
+            (&truncated, "完整解码"),
+            (&spoofed, "magic 不匹配"),
+            (&oversized, "超过单文件上限"),
+            (&bomb, "防解压炸弹"),
+        ] {
+            let error = inputs
+                .validate(path, "image_path")
+                .err()
+                .unwrap_or_default();
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     #[test]
     fn mask_requires_png_matching_dimensions_and_alpha() {
-        let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
-        let input = temp.path().join("input");
-        fs::create_dir_all(&input).unwrap_or_else(|error| panic!("{error}"));
-        let source_path = input.join("source.png");
-        let rgb_mask_path = input.join("rgb-mask.png");
-        let rgba_mask_path = input.join("rgba-mask.png");
+        let inputs = Inputs::new();
+        let source_path = inputs.dir.join("source.png");
+        let rgb_mask_path = inputs.dir.join("rgb-mask.png");
+        let rgba_mask_path = inputs.dir.join("rgba-mask.png");
         save_rgb(&source_path, ImageFormat::Png, 64, 48);
         save_rgb(&rgb_mask_path, ImageFormat::Png, 64, 48);
         RgbaImage::from_pixel(64, 48, Rgba([0, 0, 0, 0]))
             .save_with_format(&rgba_mask_path, ImageFormat::Png)
-            .unwrap_or_else(|error| panic!("{error}"));
-        let cfg = config(temp.path());
-        let source = validate_input_image(&cfg, &source_path.to_string_lossy(), "image_path")
-            .unwrap_or_else(|error| panic!("{error}"));
-        let rgb_mask = validate_input_image(&cfg, &rgb_mask_path.to_string_lossy(), "mask_path")
-            .unwrap_or_else(|error| panic!("{error}"));
-        let rgba_mask = validate_input_image(&cfg, &rgba_mask_path.to_string_lossy(), "mask_path")
-            .unwrap_or_else(|error| panic!("{error}"));
+            .unwrap();
+        let source = inputs.validate(&source_path, "image_path").unwrap();
+        let rgb_mask = inputs.validate(&rgb_mask_path, "mask_path").unwrap();
+        let rgba_mask = inputs.validate(&rgba_mask_path, "mask_path").unwrap();
         assert!(validate_mask(&rgb_mask, &source).is_err_and(|error| error.contains("alpha")));
         assert_eq!(validate_mask(&rgba_mask, &source), Ok(()));
     }
@@ -469,18 +428,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn input_root_rejects_symlink_escape() {
-        use std::os::unix::fs::symlink;
-
-        let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
-        let input = temp.path().join("input");
-        fs::create_dir_all(&input).unwrap_or_else(|error| panic!("{error}"));
-        let outside = temp.path().join("outside.png");
+        let inputs = Inputs::new();
+        let outside = inputs.dir.parent().unwrap().join("outside.png");
         save_rgb(&outside, ImageFormat::Png, 64, 48);
-        let link = input.join("escape.png");
-        symlink(&outside, &link).unwrap_or_else(|error| panic!("{error}"));
-        assert!(
-            validate_input_image(&config(temp.path()), &link.to_string_lossy(), "image_path")
-                .is_err_and(|error| error.contains("MICU_INPUT_ROOT"))
-        );
+        let link = inputs.dir.join("escape.png");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let error = inputs
+            .validate(&link, "image_path")
+            .err()
+            .unwrap_or_default();
+        assert!(error.contains("MICU_INPUT_ROOT"), "{error}");
     }
 }

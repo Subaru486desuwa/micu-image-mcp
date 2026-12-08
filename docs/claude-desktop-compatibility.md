@@ -25,7 +25,7 @@ Desktop 无法调用 `server_info`，工具数为零。附图提供了两个更�
 
 ## 2026-10-09 协议定位阶段实测
 
-探针运行真实 Claude 客户端，模型响应使用本地 Anthropic-compatible fixture；只触发 `server_info`，
+当时的探针运行真实 Claude 客户端，模型响应使用本地 Anthropic-compatible fixture；只触发 `server_info`，
 不会请求真实文字模型或图片接口。失败对照只从服务响应删掉两个缓存字段，保持 binary、工具 catalog、
 配置和权限相同。
 
@@ -44,18 +44,14 @@ Osaka 全量离线测试：401 passed / 5 skipped；Rust 90 项通过，Release 
 
 ## 离线复跑
 
-安装好真实 Claude Code 后：
+上述实测使用的真实客户端目录探针已于 2026-12 从仓库删除，仓库内不再有驱动真实 Claude Code 的入口。
+四类目录在新旧协议下的字段由离线回归测试断言：
 
 ```bash
-cargo xtask catalog-probe \
-  --cli /absolute/path/to/claude \
-  --output tests/reports/issue11-fresh-run
 cargo test --locked --test mcp_protocol
 ```
 
-输出目录必须是新的目录；默认 MCP 为仓库 `target/debug/micu-image-mcp`。
-`--binary` 指定本机的 Rust server；跨主机验收另行在实际客户端主机执行。
-JSON 报告保存在被 Git 忽略的目录，fixture 仅使用无效的本地占位凭据；客户端 stdout/stderr 不落盘。
+真实客户端是否注册五个工具，须在实际客户端主机上重新连接 MCP 并调用 `server_info` 确认。
 
 ## Desktop 两种模式及更新
 

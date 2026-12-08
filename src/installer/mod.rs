@@ -7,15 +7,9 @@ use std::{
 };
 
 use secrecy::ExposeSecret;
-use url::Url;
 
-use crate::config::{
-    AppPaths, Config, ENV_KEYS, EnvironmentSnapshot, PathSource, is_safe_base_url,
-};
-use crate::credentials::{
-    DEFAULT_CREDENTIAL_ACCOUNT, DEFAULT_CREDENTIAL_SERVICE, load_api_key_interactive,
-    store_api_key, validate_api_key,
-};
+use crate::config::{AppPaths, Config, ENV_KEYS, EnvironmentSnapshot, PathSource, parse_base_url};
+use crate::credentials::{load_api_key_interactive, store_api_key, validate_api_key};
 
 pub mod atomic;
 pub mod binary;
@@ -29,21 +23,37 @@ pub use error::InstallError;
 
 const DEFAULT_BASE_URL: &str = "https://www.micuapi.ai";
 
-#[derive(Clone, Debug)]
+type LaunchParser = fn(&str) -> Result<Option<ClientLaunchSpec>, InstallError>;
+
+/// `install` command options; the CLI parses them directly.
+#[derive(Clone, Debug, clap::Args)]
 pub struct InstallOptions {
+    #[arg(long)]
     pub no_codex: bool,
+    #[arg(long)]
     pub no_claude: bool,
+    #[arg(long)]
     pub yes: bool,
+    #[arg(long = "baseurl")]
     pub base_url: Option<String>,
+    #[arg(long)]
     pub save_dir: Option<PathBuf>,
+    /// Copy this binary into the stable per-user install directory.
+    #[arg(long)]
     pub binary_path: Option<PathBuf>,
+    /// Development mode: point client config directly at --binary-path/current executable.
+    #[arg(long)]
     pub dev: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// `reset` command options; the CLI parses them directly.
+#[derive(Clone, Copy, Debug, clap::Args)]
 pub struct ResetOptions {
+    #[arg(long)]
     pub no_codex: bool,
+    #[arg(long)]
     pub no_claude: bool,
+    #[arg(long)]
     pub yes: bool,
 }
 
@@ -58,13 +68,16 @@ pub fn install(options: InstallOptions) -> Result<(), InstallError> {
     {
         environment.insert("MICU_SAVE_DIR_ROOT", save_dir);
     }
-    let base_url = validated_base_url(
+    let base_url = parse_base_url(
         options
             .base_url
             .as_deref()
             .or_else(|| environment.get("MICU_BASEURL"))
             .unwrap_or(DEFAULT_BASE_URL),
-    )?;
+    )?
+    .as_str()
+    .trim_end_matches('/')
+    .to_owned();
     environment.insert("MICU_BASEURL", base_url.clone());
 
     let paths = AppPaths::resolve(&environment, PathSource::capture()?)?;
@@ -139,19 +152,18 @@ pub fn doctor_with_credentials(
     let config = Config::from_env(&environment)?;
     let mut configured = 0_usize;
 
-    if paths.codex_config.is_file() {
-        let text = fs::read_to_string(&paths.codex_config)
-            .map_err(|error| InstallError::Doctor(format!("读取 Codex config 失败: {error}")))?;
-        if let Some(launch) = codex::parse_config_launch(&text)? {
-            verify_launch("Codex", &launch, &paths)?;
-            configured += 1;
+    let clients: [(_, _, LaunchParser); 2] = [
+        ("Codex", &paths.codex_config, codex::parse_config_launch),
+        ("Claude", &paths.claude_config, claude::parse_config_launch),
+    ];
+    for (client, path, parse) in clients {
+        if !path.is_file() {
+            continue;
         }
-    }
-    if paths.claude_config.is_file() {
-        let text = fs::read_to_string(&paths.claude_config)
-            .map_err(|error| InstallError::Doctor(format!("读取 Claude config 失败: {error}")))?;
-        if let Some(launch) = claude::parse_config_launch(&text)? {
-            verify_launch("Claude", &launch, &paths)?;
+        let text = fs::read_to_string(path)
+            .map_err(|error| InstallError::Doctor(format!("读取 {client} config 失败: {error}")))?;
+        if let Some(launch) = parse(&text)? {
+            verify_launch(client, &launch, &paths)?;
             configured += 1;
         }
     }
@@ -231,18 +243,8 @@ fn configure_api_key(
     paths: &AppPaths,
     options: &InstallOptions,
 ) -> Result<(), InstallError> {
-    let service = environment
-        .get("MICU_KEYCHAIN_SERVICE")
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_CREDENTIAL_SERVICE)
-        .to_owned();
-    let account = environment
-        .get("MICU_KEYCHAIN_ACCOUNT")
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_CREDENTIAL_ACCOUNT)
-        .to_owned();
+    let (service, account) = environment.credential_entry();
+    let (service, account) = (service.to_owned(), account.to_owned());
 
     if let Some(api_key) = environment
         .get("MICU_API_KEY")
@@ -343,28 +345,25 @@ fn legacy_client_api_key(
     options: &InstallOptions,
 ) -> Result<Option<String>, InstallError> {
     let mut found = Vec::new();
-    if !options.no_codex && paths.codex_config.is_file() {
-        let text =
-            fs::read_to_string(&paths.codex_config).map_err(|error| InstallError::ConfigIo {
-                action: "读取 Codex 旧配置以迁移 API key",
-                detail: error.to_string(),
-            })?;
-        if let Some(launch) = codex::parse_config_launch(&text)?
-            && let Some(api_key) = launch
-                .env()
-                .get("MICU_API_KEY")
-                .filter(|value| !value.trim().is_empty())
-        {
-            found.push(api_key.clone());
+    let clients: [(_, _, _, LaunchParser); 2] = [
+        (
+            options.no_codex,
+            &paths.codex_config,
+            "读取 Codex 旧配置以迁移 API key",
+            codex::parse_config_launch,
+        ),
+        (
+            options.no_claude,
+            &paths.claude_config,
+            "读取 Claude 旧配置以迁移 API key",
+            claude::parse_config_launch,
+        ),
+    ];
+    for (skipped, path, action, parse) in clients {
+        if skipped || !path.is_file() {
+            continue;
         }
-    }
-    if !options.no_claude && paths.claude_config.is_file() {
-        let text =
-            fs::read_to_string(&paths.claude_config).map_err(|error| InstallError::ConfigIo {
-                action: "读取 Claude 旧配置以迁移 API key",
-                detail: error.to_string(),
-            })?;
-        if let Some(launch) = claude::parse_config_launch(&text)?
+        if let Some(launch) = parse(&fs::read_to_string(path).map_err(atomic::config_io(action))?)?
             && let Some(api_key) = launch
                 .env()
                 .get("MICU_API_KEY")
@@ -449,21 +448,6 @@ fn is_executable(path: &Path) -> Result<bool, InstallError> {
     Ok(path.is_file())
 }
 
-fn validated_base_url(raw: &str) -> Result<String, InstallError> {
-    let url = Url::parse(raw).map_err(|error| {
-        InstallError::Config(crate::config::ConfigError::InvalidBaseUrl {
-            value: raw.to_owned(),
-            detail: error.to_string(),
-        })
-    })?;
-    if !is_safe_base_url(&url) {
-        return Err(InstallError::Config(
-            crate::config::ConfigError::UnsafeBaseUrl(raw.to_owned()),
-        ));
-    }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
-}
-
 fn path_text(path: &Path, context: &'static str) -> Result<String, InstallError> {
     path.to_str()
         .map(str::to_owned)
@@ -521,7 +505,7 @@ mod tests {
 
     #[test]
     fn legacy_client_api_key_is_recovered_without_exposing_it() {
-        let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let temp = tempfile::tempdir().unwrap();
         let paths = test_paths(temp.path(), BTreeMap::new());
         let key = "sk-12345678901234567";
         fs::create_dir_all(
@@ -530,31 +514,29 @@ mod tests {
                 .parent()
                 .unwrap_or_else(|| panic!("missing codex parent")),
         )
-        .unwrap_or_else(|error| panic!("{error}"));
+        .unwrap();
         fs::write(
             &paths.codex_config,
             format!(
                 "[mcp_servers.micu-image]\ncommand = 'old'\nargs = []\n\n[mcp_servers.micu-image.env]\nMICU_API_KEY = '{key}'\n"
             ),
-        )
-        .unwrap_or_else(|error| panic!("{error}"));
+        ).unwrap();
         fs::write(
             &paths.claude_config,
             format!(
                 r#"{{"mcpServers":{{"micu-image":{{"command":"old","args":[],"env":{{"MICU_API_KEY":"{key}"}}}}}}}}"#
             ),
-        )
-        .unwrap_or_else(|error| panic!("{error}"));
+        ).unwrap();
 
         assert_eq!(
-            legacy_client_api_key(&paths, &options()).unwrap_or_else(|error| panic!("{error}")),
+            legacy_client_api_key(&paths, &options()).unwrap(),
             Some(key.into())
         );
     }
 
     #[test]
     fn conflicting_legacy_client_api_keys_are_never_guessed() {
-        let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let temp = tempfile::tempdir().unwrap();
         let paths = test_paths(temp.path(), BTreeMap::new());
         fs::create_dir_all(
             paths
@@ -562,17 +544,15 @@ mod tests {
                 .parent()
                 .unwrap_or_else(|| panic!("missing codex parent")),
         )
-        .unwrap_or_else(|error| panic!("{error}"));
+        .unwrap();
         fs::write(
             &paths.codex_config,
             "[mcp_servers.micu-image]\ncommand = 'old'\nargs = []\n\n[mcp_servers.micu-image.env]\nMICU_API_KEY = 'sk-11111111111111111'\n",
-        )
-        .unwrap_or_else(|error| panic!("{error}"));
+        ).unwrap();
         fs::write(
             &paths.claude_config,
             r#"{"mcpServers":{"micu-image":{"command":"old","args":[],"env":{"MICU_API_KEY":"sk-22222222222222222"}}}}"#,
-        )
-        .unwrap_or_else(|error| panic!("{error}"));
+        ).unwrap();
 
         assert!(matches!(
             legacy_client_api_key(&paths, &options()),
