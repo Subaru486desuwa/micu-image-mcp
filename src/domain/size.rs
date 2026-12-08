@@ -1,3 +1,5 @@
+use super::python_string_repr;
+
 pub const MAX_N: i64 = 10;
 pub const MIN_SIZE_EDGE: u32 = 256;
 pub const MAX_SIZE_EDGE: u32 = 3_840;
@@ -42,94 +44,61 @@ pub fn size_tier(size: &str) -> SizeTier {
     }
 }
 
-pub fn validate_size(size: Option<&str>, allow_none: bool) -> (Option<String>, Option<String>) {
-    let Some(raw) = size else {
-        return if allow_none {
-            (None, None)
-        } else {
-            (
-                None,
-                Some("size 不能为 None（此 tool 必须传明确 size）".to_owned()),
-            )
-        };
-    };
+/// Returns the normalized `WxH` text, or the first public limit `raw` breaks.
+pub fn validate_size(raw: &str) -> Result<String, String> {
     let Some((width, height)) = parse_size(raw) else {
-        return (
-            None,
-            Some(format!(
-                "size 格式错误：必须是 'WxH'（如 '1024x1024'），收到 {}",
-                python_string_repr(raw)
-            )),
-        );
+        return Err(format!(
+            "size 格式错误：必须是 'WxH'（如 '1024x1024'），收到 {}",
+            python_string_repr(raw)
+        ));
     };
     if width == 0 || height == 0 {
-        return (None, Some(format!("size W/H 必须为正数，收到 {raw}")));
+        return Err(format!("size W/H 必须为正数，收到 {raw}"));
     }
     if width < MIN_SIZE_EDGE || height < MIN_SIZE_EDGE {
-        return (
-            None,
-            Some(format!("size 边长太小（最小 {MIN_SIZE_EDGE}），收到 {raw}")),
-        );
+        return Err(format!("size 边长太小（最小 {MIN_SIZE_EDGE}），收到 {raw}"));
     }
     if width > MAX_SIZE_EDGE || height > MAX_SIZE_EDGE {
-        return (
-            None,
-            Some(format!("size 边长太大（最大 {MAX_SIZE_EDGE}），收到 {raw}")),
-        );
+        return Err(format!("size 边长太大（最大 {MAX_SIZE_EDGE}），收到 {raw}"));
     }
     if width % SIZE_ALIGNMENT != 0 || height % SIZE_ALIGNMENT != 0 {
-        return (
-            None,
-            Some(format!(
-                "size W/H 必须是 {SIZE_ALIGNMENT} 的倍数，收到 {raw}"
-            )),
-        );
+        return Err(format!(
+            "size W/H 必须是 {SIZE_ALIGNMENT} 的倍数，收到 {raw}"
+        ));
     }
     let ratio = f64::from(width.max(height)) / f64::from(width.min(height));
     if ratio > MAX_IMAGE_ASPECT_RATIO {
-        return (
-            None,
-            Some(format!(
-                "size 长宽比不能超过 {}:1，收到 {raw}",
-                MAX_IMAGE_ASPECT_RATIO as u32
-            )),
-        );
+        return Err(format!(
+            "size 长宽比不能超过 {}:1，收到 {raw}",
+            MAX_IMAGE_ASPECT_RATIO as u32
+        ));
     }
     let pixels = u64::from(width) * u64::from(height);
     if pixels < MIN_IMAGE_PIXELS {
-        return (
-            None,
-            Some(format!(
-                "size 总像素太少（最小 {}），收到 {raw}",
-                format_with_commas(MIN_IMAGE_PIXELS)
-            )),
-        );
+        return Err(format!(
+            "size 总像素太少（最小 {}），收到 {raw}",
+            format_with_commas(MIN_IMAGE_PIXELS)
+        ));
     }
     if pixels > MAX_IMAGE_PIXELS {
-        return (
-            None,
-            Some(format!(
-                "size 总像素太多（最大 {}），收到 {raw}",
-                format_with_commas(MAX_IMAGE_PIXELS)
-            )),
-        );
+        return Err(format!(
+            "size 总像素太多（最大 {}），收到 {raw}",
+            format_with_commas(MAX_IMAGE_PIXELS)
+        ));
     }
-    (Some(format!("{width}x{height}")), None)
+    Ok(format!("{width}x{height}"))
 }
 
-pub fn validate_n(n: &serde_json::Value) -> Option<String> {
-    let Some(value) = n.as_i64() else {
-        return Some(format!("n 必须是整数，收到 {}", json_type_name(n)));
-    };
+pub fn validate_n(value: i64) -> Result<(), String> {
     if value < 1 {
-        return Some(format!("n 必须 ≥ 1，收到 {value}"));
+        return Err(format!("n 必须 ≥ 1，收到 {value}"));
     }
     if value > MAX_N {
-        return Some(format!(
+        return Err(format!(
             "n 必须 ≤ {MAX_N}，收到 {value}（防止意外 burn quota）"
         ));
     }
-    None
+    Ok(())
 }
 
 pub fn round_to_alignment(value: u32) -> u32 {
@@ -143,23 +112,6 @@ pub fn round_to_alignment(value: u32) -> u32 {
         quotient
     };
     SIZE_ALIGNMENT.max(rounded_quotient.saturating_mul(SIZE_ALIGNMENT))
-}
-
-fn json_type_name(value: &serde_json::Value) -> &'static str {
-    match value {
-        serde_json::Value::Null => "NoneType",
-        serde_json::Value::Bool(_) => "bool",
-        serde_json::Value::Number(number) if number.is_i64() || number.is_u64() => "int",
-        serde_json::Value::Number(_) => "float",
-        serde_json::Value::String(_) => "str",
-        serde_json::Value::Array(_) => "list",
-        serde_json::Value::Object(_) => "dict",
-    }
-}
-
-fn python_string_repr(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
-    format!("'{escaped}'")
 }
 
 fn format_with_commas(value: u64) -> String {
@@ -176,17 +128,12 @@ fn format_with_commas(value: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]
     fn size_contract_accepts_and_normalizes_documented_values() {
         assert_eq!(parse_size("  2048X1152  "), Some((2048, 1152)));
-        assert_eq!(
-            validate_size(Some("  1024X1024 "), false),
-            (Some("1024x1024".into()), None)
-        );
+        assert_eq!(validate_size("  1024X1024 "), Ok("1024x1024".into()));
         assert_eq!(size_tier("1599x1000"), SizeTier::OneK);
         assert_eq!(size_tier("1600x1000"), SizeTier::TwoK);
         assert_eq!(size_tier("3000x1000"), SizeTier::FourK);
@@ -202,26 +149,22 @@ mod tests {
             ("3840x3840", "总像素太多"),
             ("512x512", "总像素太少"),
         ] {
-            let (cleaned, error) = validate_size(Some(size), false);
-            assert_eq!(cleaned, None);
+            let result = validate_size(size);
             assert!(
-                error.as_deref().is_some_and(|text| text.contains(marker)),
-                "{size}: {error:?}"
+                result.as_ref().is_err_and(|text| text.contains(marker)),
+                "{size}: {result:?}"
             );
         }
     }
 
     #[test]
     fn n_and_alignment_match_the_reference_literals() {
+        assert_eq!(validate_n(0), Err("n 必须 ≥ 1，收到 0".into()));
         assert_eq!(
-            validate_n(&json!(true)),
-            Some("n 必须是整数，收到 bool".into())
+            validate_n(11),
+            Err("n 必须 ≤ 10，收到 11（防止意外 burn quota）".into())
         );
-        assert_eq!(
-            validate_n(&json!(11)),
-            Some("n 必须 ≤ 10，收到 11（防止意外 burn quota）".into())
-        );
-        assert_eq!(validate_n(&json!(5)), None);
+        assert_eq!(validate_n(5), Ok(()));
         assert_eq!(round_to_alignment(1080), 1088);
         assert_eq!(round_to_alignment(1000), 992);
     }

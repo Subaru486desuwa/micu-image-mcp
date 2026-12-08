@@ -14,24 +14,23 @@ use micu_image_mcp::installer::{
 };
 
 fn launch(command: impl Into<PathBuf>) -> ClientLaunchSpec {
-    ClientLaunchSpec::new(
-        command.into(),
-        Vec::new(),
-        BTreeMap::from([
-            (
-                "MICU_SAVE_DIR".into(),
-                "C:\\Users\\张三\\Pictures\\米醋 图像".into(),
-            ),
-            (
-                "MICU_SAVE_DIR_ROOT".into(),
-                "C:\\Users\\张三\\Pictures\\米醋 图像".into(),
-            ),
-        ]),
-    )
+    ClientLaunchSpec::new(command.into(), Vec::new(), windows_environment())
 }
 
+fn windows_environment() -> BTreeMap<String, String> {
+    let save_dir = "C:\\Users\\张三\\Pictures\\米醋 图像";
+    BTreeMap::from([
+        ("MICU_SAVE_DIR".into(), save_dir.into()),
+        ("MICU_SAVE_DIR_ROOT".into(), save_dir.into()),
+    ])
+}
+
+/// Issue #4: a parser must accept the serialized document and recover the
+/// original paths exactly, whether they appear as command, argument or
+/// environment value. Quote style is irrelevant.
 fn assert_codex_round_trip(path: &str) {
-    let expected = launch(PathBuf::from(path));
+    let args = vec![OsString::from(path)];
+    let expected = ClientLaunchSpec::new(PathBuf::from(path), args, windows_environment());
     let rendered = merge_config("", &expected).unwrap_or_else(|error| panic!("{path}: {error}"));
     let parsed = parse_config_launch(&rendered)
         .unwrap_or_else(|error| panic!("{path}: {error}"))
@@ -40,35 +39,10 @@ fn assert_codex_round_trip(path: &str) {
 }
 
 #[test]
-fn codex_config_windows_backslash_regression_issue_4() {
-    let expected = ClientLaunchSpec::new(
-        PathBuf::from(r"C:\Python313\python.exe"),
-        vec![OsString::from(r"E:\micu-image-mcp-main\server.py")],
-        BTreeMap::from([
-            (
-                "MICU_SAVE_DIR".into(),
-                r"C:\Users\Neo\Pictures\micu-out".into(),
-            ),
-            (
-                "MICU_SAVE_DIR_ROOT".into(),
-                r"C:\Users\Neo\Pictures\micu-out".into(),
-            ),
-        ]),
-    );
-    let rendered = merge_config("", &expected).unwrap_or_else(|error| panic!("{error}"));
-
-    // This is the actual failure mode reported in #4: a parser must accept the serialized
-    // document and recover the original Windows paths exactly. Quote style is irrelevant.
-    let parsed = parse_config_launch(&rendered)
-        .unwrap_or_else(|error| panic!("{error}"))
-        .unwrap_or_else(|| panic!("micu-image missing"));
-    assert_eq!(parsed, expected);
-}
-
-#[test]
 fn codex_config_round_trips_windows_path_matrix() {
     for path in [
         r"C:\Python313\python.exe",
+        r"E:\micu-image-mcp-main\server.py",
         r"C:\Program Files\Micu MCP\micu-image-mcp.exe",
         r"C:\Users\Neo\Pictures\micu-out",
         r"C:\Users\张三\Pictures\米醋 图像",
@@ -118,8 +92,8 @@ MICU_API_KEY = 'remove-me'
 CUSTOM_ENV = 'keep-env'
 "#;
     let expected = launch(r"C:\Program Files\Micu MCP\micu-image-mcp.exe");
-    let first = merge_config(existing, &expected).unwrap_or_else(|error| panic!("{error}"));
-    let second = merge_config(&first, &expected).unwrap_or_else(|error| panic!("{error}"));
+    let first = merge_config(existing, &expected).unwrap();
+    let second = merge_config(&first, &expected).unwrap();
 
     assert_eq!(second, first);
     assert!(first.contains("# keep this comment"));
@@ -129,7 +103,7 @@ CUSTOM_ENV = 'keep-env'
     assert!(first.contains("CUSTOM_ENV = 'keep-env'"));
     assert!(!first.contains("MICU_API_KEY"));
     let parsed = parse_config_launch(&first)
-        .unwrap_or_else(|error| panic!("{error}"))
+        .unwrap()
         .unwrap_or_else(|| panic!("micu-image missing"));
     assert_eq!(parsed.command(), expected.command());
     assert_eq!(parsed.args(), expected.args());
@@ -148,9 +122,9 @@ fn codex_reset_removes_only_micu_image_sections() {
         "model = 'gpt-test'\n\n[mcp_servers.other]\ncommand = 'other'\n",
         &launch("/opt/micu-image-mcp"),
     )
-    .unwrap_or_else(|error| panic!("{error}"));
+    .unwrap();
     let reset = reset_config(&existing)
-        .unwrap_or_else(|error| panic!("{error}"))
+        .unwrap()
         .unwrap_or_else(|| panic!("expected a changed document"));
     assert!(reset.contains("model = 'gpt-test'"));
     assert!(reset.contains("[mcp_servers.other]"));
@@ -173,7 +147,7 @@ MICU_BASEURL = 'https://old.example'
 MICU_INPUT_ROOT = '/old/input'
 CUSTOM_ENV = 'keep'
 "#;
-    let codex = merge_config(codex_existing, &launch).unwrap_or_else(|error| panic!("{error}"));
+    let codex = merge_config(codex_existing, &launch).unwrap();
     assert!(!codex.contains("MICU_BASEURL"));
     assert!(!codex.contains("MICU_INPUT_ROOT"));
     assert!(codex.contains("CUSTOM_ENV = 'keep'"));
@@ -191,8 +165,7 @@ CUSTOM_ENV = 'keep'
         }
       }
     }"#;
-    let claude =
-        merge_claude_config(claude_existing, &launch).unwrap_or_else(|error| panic!("{error}"));
+    let claude = merge_claude_config(claude_existing, &launch).unwrap();
     assert!(!claude.contains("MICU_BASEURL"));
     assert!(!claude.contains("MICU_INPUT_ROOT"));
     assert!(claude.contains("CUSTOM_ENV"));
@@ -235,12 +208,11 @@ fn claude_json_round_trips_windows_paths_and_preserves_unknown_fields() {
             ),
         ]),
     );
-    let first = merge_claude_config(existing, &expected).unwrap_or_else(|error| panic!("{error}"));
-    let second = merge_claude_config(&first, &expected).unwrap_or_else(|error| panic!("{error}"));
+    let first = merge_claude_config(existing, &expected).unwrap();
+    let second = merge_claude_config(&first, &expected).unwrap();
     assert_eq!(second, first);
 
-    let raw: serde_json::Value =
-        serde_json::from_str(&first).unwrap_or_else(|error| panic!("{error}"));
+    let raw: serde_json::Value = serde_json::from_str(&first).unwrap();
     assert_eq!(raw["theme"], "dark");
     assert_eq!(raw["mcpServers"]["other"]["command"], "other");
     assert_eq!(raw["mcpServers"]["micu-image"]["custom"], "keep");
@@ -250,7 +222,7 @@ fn claude_json_round_trips_windows_paths_and_preserves_unknown_fields() {
     assert!(!first.contains("MICU_API_KEY"));
 
     let parsed = parse_claude_launch(&first)
-        .unwrap_or_else(|error| panic!("{error}"))
+        .unwrap()
         .unwrap_or_else(|| panic!("micu-image missing"));
     assert_eq!(parsed.command(), expected.command());
     assert_eq!(parsed.args(), expected.args());
@@ -266,12 +238,11 @@ fn claude_reset_removes_only_micu_image() {
         r#"{"theme":"dark","mcpServers":{"other":{"command":"other"}}}"#,
         &launch("/opt/micu-image-mcp"),
     )
-    .unwrap_or_else(|error| panic!("{error}"));
+    .unwrap();
     let reset = reset_claude_config(&existing)
-        .unwrap_or_else(|error| panic!("{error}"))
+        .unwrap()
         .unwrap_or_else(|| panic!("expected a changed document"));
-    let raw: serde_json::Value =
-        serde_json::from_str(&reset).unwrap_or_else(|error| panic!("{error}"));
+    let raw: serde_json::Value = serde_json::from_str(&reset).unwrap();
     assert_eq!(raw["theme"], "dark");
     assert_eq!(raw["mcpServers"]["other"]["command"], "other");
     assert!(raw["mcpServers"].get("micu-image").is_none());

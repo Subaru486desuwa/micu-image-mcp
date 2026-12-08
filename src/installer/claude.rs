@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -9,48 +8,34 @@ use serde_json::{Map, Value};
 
 use super::{
     ClientLaunchSpec, InstallError,
-    atomic::{WriteReport, replace_verified},
-    client_config::{keep_existing_environment_name, verify_launch_round_trip},
+    atomic::WriteReport,
+    client_config::{
+        keep_existing_environment_name, reset_client_config, verify_launch_round_trip,
+        write_client_config,
+    },
 };
 
 pub fn write_config_file(
     path: &Path,
     launch: &ClientLaunchSpec,
 ) -> Result<WriteReport, InstallError> {
-    let existing = if path.exists() {
-        fs::read_to_string(path).map_err(|error| InstallError::ConfigIo {
-            action: "读取 Claude JSON",
-            detail: error.to_string(),
-        })?
-    } else {
-        String::new()
-    };
-    let rendered = merge_config(&existing, launch)?;
-    replace_verified(path, rendered.as_bytes(), |written| {
-        verify_round_trip(written, launch)
-    })
+    write_client_config(
+        path,
+        launch,
+        "读取 Claude JSON",
+        merge_config,
+        verify_round_trip,
+    )
 }
 
 pub fn reset_config_file(path: &Path) -> Result<Option<WriteReport>, InstallError> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let existing = fs::read_to_string(path).map_err(|error| InstallError::ConfigIo {
-        action: "读取 Claude JSON",
-        detail: error.to_string(),
-    })?;
-    let Some(rendered) = reset_config(&existing)? else {
-        return Ok(None);
-    };
-    replace_verified(path, rendered.as_bytes(), |written| {
-        if parse_config_launch(written)?.is_some() {
-            return Err(InstallError::ClaudeRoundTrip(
-                "reset 后仍存在 micu-image".into(),
-            ));
-        }
-        Ok(())
-    })
-    .map(Some)
+    reset_client_config(
+        path,
+        "读取 Claude JSON",
+        reset_config,
+        parse_config_launch,
+        InstallError::ClaudeRoundTrip,
+    )
 }
 
 pub fn merge_config(existing: &str, launch: &ClientLaunchSpec) -> Result<String, InstallError> {

@@ -9,32 +9,22 @@ pub enum ImagePayload<'a> {
 }
 
 #[derive(Deserialize)]
-struct BorrowedImagesResponse<'a> {
+struct ImagesResponse<'a> {
     #[serde(default, borrow)]
-    data: Vec<BorrowedImageItem<'a>>,
+    data: Vec<ImageItem<'a>>,
 }
 
 #[derive(Deserialize)]
-struct BorrowedImageItem<'a> {
-    #[serde(default)]
-    b64_json: Option<&'a str>,
-    #[serde(default)]
-    url: Option<&'a str>,
+struct ImageItem<'a> {
+    #[serde(borrow)]
+    b64_json: Option<Text<'a>>,
+    #[serde(borrow)]
+    url: Option<Text<'a>>,
 }
 
+/// Borrows a JSON string without escapes from the response body and owns one with escapes.
 #[derive(Deserialize)]
-struct OwnedImagesResponse {
-    #[serde(default)]
-    data: Vec<OwnedImageItem>,
-}
-
-#[derive(Deserialize)]
-struct OwnedImageItem {
-    #[serde(default)]
-    b64_json: Option<String>,
-    #[serde(default)]
-    url: Option<String>,
-}
+struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
 
 #[derive(Deserialize)]
 struct ErrorEnvelope<'a> {
@@ -210,36 +200,25 @@ fn message_rejects_requested_model(message: &str, model: &str) -> bool {
 }
 
 pub fn extract_first_payload(body: &[u8]) -> Result<ImagePayload<'_>, String> {
-    if let Ok(response) = serde_json::from_slice::<BorrowedImagesResponse<'_>>(body) {
-        let Some(item) = response.data.into_iter().next() else {
-            return Err("响应中未识别到图片".into());
-        };
-        if let Some(encoded) = item.b64_json.filter(|value| !value.is_empty()) {
-            return Ok(ImagePayload::Base64(Cow::Borrowed(encoded)));
-        }
-        if let Some(url) = item.url.filter(|value| !value.is_empty()) {
-            if let Some(encoded) = data_url_payload(url) {
-                return Ok(ImagePayload::Base64(Cow::Borrowed(encoded)));
-            }
-            return Ok(ImagePayload::Url(Cow::Borrowed(url)));
-        }
-        return Err("响应中未识别到图片".into());
+    let not_found = || "响应中未识别到图片".to_owned();
+    let response: ImagesResponse<'_> = serde_json::from_slice(body).map_err(|_| not_found())?;
+    let item = response.data.into_iter().next().ok_or_else(not_found)?;
+    if let Some(Text(encoded)) = item.b64_json.filter(|value| !value.0.is_empty()) {
+        return Ok(ImagePayload::Base64(encoded));
     }
-    let response: OwnedImagesResponse =
-        serde_json::from_slice(body).map_err(|_| "响应中未识别到图片".to_owned())?;
-    let Some(item) = response.data.into_iter().next() else {
-        return Err("响应中未识别到图片".into());
+    let Some(Text(url)) = item.url.filter(|value| !value.0.is_empty()) else {
+        return Err(not_found());
     };
-    if let Some(encoded) = item.b64_json.filter(|value| !value.is_empty()) {
-        return Ok(ImagePayload::Base64(Cow::Owned(encoded)));
-    }
-    if let Some(url) = item.url.filter(|value| !value.is_empty()) {
-        if let Some(encoded) = owned_data_url_payload(url.clone()) {
-            return Ok(ImagePayload::Base64(Cow::Owned(encoded)));
-        }
-        return Ok(ImagePayload::Url(Cow::Owned(url)));
-    }
-    Err("响应中未识别到图片".into())
+    Ok(match url {
+        Cow::Borrowed(url) => match data_url_payload(url) {
+            Some(encoded) => ImagePayload::Base64(Cow::Borrowed(encoded)),
+            None => ImagePayload::Url(Cow::Borrowed(url)),
+        },
+        Cow::Owned(url) => match data_url_payload(&url) {
+            Some(encoded) => ImagePayload::Base64(Cow::Owned(encoded.to_owned())),
+            None => ImagePayload::Url(Cow::Owned(url)),
+        },
+    })
 }
 
 pub fn error_detail(body: &[u8], secrets: &[&str]) -> String {
@@ -283,31 +262,6 @@ fn data_url_payload(url: &str) -> Option<&str> {
         return None;
     }
     Some(payload)
-}
-
-fn owned_data_url_payload(mut url: String) -> Option<String> {
-    let remainder = url.strip_prefix("data:image/")?;
-    let marker = ";base64,";
-    let marker_index = remainder.find(marker)?;
-    if marker_index == 0 {
-        return None;
-    }
-    let payload_start = "data:image/".len() + marker_index + marker.len();
-    let payload = url.split_off(payload_start);
-    let trimmed = payload.trim();
-    if trimmed.is_empty()
-        || !trimmed.chars().all(|character| {
-            character.is_ascii_alphanumeric()
-                || matches!(character, '+' | '/' | '=' | ' ' | '\t' | '\r' | '\n')
-        })
-    {
-        return None;
-    }
-    if trimmed.len() == payload.len() {
-        Some(payload)
-    } else {
-        Some(trimmed.to_owned())
-    }
 }
 
 fn redact_bearer_tokens(text: &str) -> String {
@@ -505,5 +459,195 @@ mod model_rejection_tests {
             );
         }
         assert!(!model_rejected(404, b"not a JSON error", model));
+    }
+
+    #[test]
+    fn model_rejection_requires_consistent_model_and_error_context() {
+        let model = "gpt-image-2.5-flare";
+        let missing_model = json!({"error":{"code":"model_not_found", "param":"model", "message":"Model is not found"}});
+        let cases = [
+            (
+                "missing_model_code_only",
+                404,
+                json!({"error":{"code":"model_not_found","param":"model"}}),
+                true,
+            ),
+            (
+                "generic_model_message_with_code",
+                400,
+                missing_model.clone(),
+                true,
+            ),
+            (
+                "permission_text",
+                400,
+                json!({"error":{"message":format!("Model {model} not found: permission denied")}}),
+                false,
+            ),
+            (
+                "authentication_text",
+                400,
+                json!({"error":{"type":"new_api_error","message":format!("Model {model} not found: authentication required")}}),
+                false,
+            ),
+            (
+                "permission_code_conflict",
+                400,
+                json!({"error":{"code":"model_not_found","param":"model","message":format!("Permission denied: access to {model} is disabled")}}),
+                false,
+            ),
+            (
+                "background_condition",
+                400,
+                json!({"error":{"message":format!("Model {model} is not supported with background=transparent")}}),
+                false,
+            ),
+            (
+                "seed_parameter_code_conflict",
+                400,
+                json!({"error":{"code":"unsupported_model","message":"Unsupported seed parameter"}}),
+                false,
+            ),
+            (
+                "other_model_code_conflict",
+                404,
+                json!({"error":{"code":"model_not_found","param":"model","message":"Model gpt-image-2.5-sunburst not found"}}),
+                false,
+            ),
+            (
+                "other_model_without_code",
+                400,
+                json!({"error":{"message":"Model gpt-image-2.5-sunburst not found"}}),
+                false,
+            ),
+            (
+                "quality_named_group",
+                404,
+                json!({"error":{"code":"model_not_found","type":"new_api_error","message":format!("当前分组 image_quality 下对于模型 {model} 无可用渠道")}}),
+                true,
+            ),
+            (
+                "prompt_named_group",
+                404,
+                json!({"error":{"code":"model_not_found","message":format!("当前分组 prompt_vip 下对于模型 {model} 无可用渠道")}}),
+                true,
+            ),
+            (
+                "group_without_code",
+                503,
+                json!({"error":{"message":format!("当前分组 prompt_quality_vip 下对于模型 {model} 无可用渠道")}}),
+                true,
+            ),
+            (
+                "ordinary_group",
+                503,
+                json!({"error":{"code":"","type":"new_api_error","message":format!("当前分组 vip_2_image 下对于模型 {model} 无可用渠道")}}),
+                true,
+            ),
+            (
+                "parameter_field",
+                400,
+                json!({"error":{"code":"model_not_found","param":"background","message":format!("Model {model} not found")}}),
+                false,
+            ),
+            (
+                "malformed_error",
+                400,
+                json!({"error":[{"code":"model_not_found"}]}),
+                false,
+            ),
+            (
+                "nested_error",
+                400,
+                json!({"error":{"error":{"code":"model_not_found"}}}),
+                false,
+            ),
+            (
+                "success_error_shape",
+                200,
+                json!({"error":{"code":"model_not_found"}}),
+                false,
+            ),
+            (
+                "different_exact_model_alias",
+                404,
+                json!({"error":{"code":"model_not_found","message":format!("Model {model}-openai not found")}}),
+                false,
+            ),
+            (
+                "permission_type_conflict",
+                400,
+                json!({"error":{"code":"model_not_found","type":"permission_denied","message":format!("Model {model} not found")}}),
+                false,
+            ),
+            (
+                "parameter_parenthesis",
+                400,
+                json!({"error":{"code":"model_not_found","message":format!("Model {model} not found (seed parameter is unsupported)")}}),
+                false,
+            ),
+            (
+                "request_trace",
+                404,
+                json!({"error":{"code":"model_not_found","message":format!("Model {model} not found (request id: fixture-123)")}}),
+                true,
+            ),
+            (
+                "fake_request_trace",
+                400,
+                json!({"error":{"code":"model_not_found","message":format!("Model {model} not found (request id: permission denied)")}}),
+                false,
+            ),
+            (
+                "malformed_message",
+                400,
+                json!({"error":{"code":"model_not_found","message":{"reason":"permission denied"}}}),
+                false,
+            ),
+            // Errors that name the model but are not a model rejection.
+            (
+                "size_parameter_code",
+                400,
+                json!({"error":{"code":"invalid_parameter","param":"size","message":format!("Unsupported size for model {model}")}}),
+                false,
+            ),
+            (
+                "quota_code",
+                400,
+                json!({"error":{"code":"insufficient_quota","message":format!("model {model} unavailable: quota")}}),
+                false,
+            ),
+            (
+                "content_policy_code",
+                400,
+                json!({"error":{"code":"content_policy_violation","message":format!("unsupported model {model} content")}}),
+                false,
+            ),
+            ("unauthorized", 401, missing_model.clone(), false),
+            ("forbidden", 403, missing_model.clone(), false),
+            ("rate_limited", 429, missing_model.clone(), false),
+            (
+                "unknown_endpoint",
+                404,
+                json!({"error":{"message":"unknown endpoint"}}),
+                false,
+            ),
+            (
+                "server_error_text",
+                500,
+                json!({"error":{"message":format!("model {model} not found")}}),
+                false,
+            ),
+            (
+                "service_unavailable",
+                503,
+                json!({"error":{"message":"Service unavailable"}}),
+                false,
+            ),
+        ];
+        for (name, status, error, expected) in cases {
+            let body = serde_json::to_vec(&error).unwrap();
+            assert_eq!(model_rejected(status, &body, model), expected, "{name}");
+        }
     }
 }

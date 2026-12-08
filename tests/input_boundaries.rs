@@ -1,10 +1,11 @@
+mod common;
+
 use micu_devtools::{
     Result,
     mock::{MockMicu, png},
-    stdio::Session,
 };
 use serde_json::json;
-use std::{fs, path::Path};
+use std::fs;
 
 #[test]
 fn invalid_images_masks_and_reference_counts_are_rejected_before_upload() -> Result<()> {
@@ -16,32 +17,17 @@ fn invalid_images_masks_and_reference_counts_are_rejected_before_upload() -> Res
     let mut data = png(32, 24, 2)?;
     data.resize(4 * 1024 * 1024 + 1, 0);
     fs::write(&oversized, data)?;
-    let truncated = root.path().join("truncated.png");
-    fs::write(&truncated, &png(32, 24, 3)?[..24])?;
-    let spoof = root.path().join("fake.jpg");
-    fs::write(&spoof, b"not an image")?;
     let wrong_mask = root.path().join("mask.png");
     fs::write(&wrong_mask, png(16, 16, 4)?)?;
-    let rgb_mask = root.path().join("rgb-mask.png");
-    image::RgbImage::from_pixel(32, 24, image::Rgb([0, 0, 0])).save(&rgb_mask)?;
     let padded = root.path().join("padded.png");
     let mut data = png(32, 24, 5)?;
     data.resize(4 * 1024 * 1024 - 1024, 0);
     fs::write(&padded, data)?;
-    let bomb = root.path().join("bomb.png");
-    let mut data = png(32, 24, 6)?;
-    data[16..20].copy_from_slice(&100_000_u32.to_be_bytes());
-    data[20..24].copy_from_slice(&100_000_u32.to_be_bytes());
-    fs::write(&bomb, data)?;
     let bad_webp = root.path().join("bad.webp");
     fs::write(&bad_webp, b"RIFF\x18\x00\x00\x00WEBPVP8 invalid data")?;
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root.path(),
-        &api.env(),
-    )?;
-    server.initialize()?;
-    for path in [&oversized, &truncated, &spoof, &bomb, &bad_webp] {
+    let mut server = common::start(root.path(), &api.env())?;
+    // Truncated, spoofed, bomb and RGB-mask inputs are covered in `fs::image`.
+    for path in [&oversized, &bad_webp] {
         assert_eq!(
             server.call("image_edit", json!({"prompt":"reject","image_path":path}))?["ok"],
             false
@@ -51,13 +37,6 @@ fn invalid_images_masks_and_reference_counts_are_rejected_before_upload() -> Res
         server.call(
             "image_edit",
             json!({"prompt":"reject","image_path":valid,"mask_path":wrong_mask})
-        )?["ok"],
-        false
-    );
-    assert_eq!(
-        server.call(
-            "image_edit",
-            json!({"prompt":"reject","image_path":valid,"mask_path":rgb_mask})
         )?["ok"],
         false
     );
@@ -90,12 +69,7 @@ fn input_and_output_roots_and_non_clobber_saves_remain_product_boundaries() -> R
     fs::write(&external, png(32, 24, 1)?)?;
     let mut env = api.env();
     env.push(("MICU_INPUT_ROOT", allowed.to_str().unwrap()));
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root.path(),
-        &env,
-    )?;
-    server.initialize()?;
+    let mut server = common::start(root.path(), &env)?;
     let denied = server.call(
         "image_edit",
         json!({"prompt":"reject","image_path":external}),
@@ -135,12 +109,7 @@ fn symlinks_cannot_escape_the_input_or_output_root() -> Result<()> {
     std::os::unix::fs::symlink(outside.path(), root.path().join("escape"))?;
     let mut env = api.env();
     env.push(("MICU_INPUT_ROOT", root.path().to_str().unwrap()));
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root.path(),
-        &env,
-    )?;
-    server.initialize()?;
+    let mut server = common::start(root.path(), &env)?;
     assert_eq!(
         server.call(
             "image_edit",

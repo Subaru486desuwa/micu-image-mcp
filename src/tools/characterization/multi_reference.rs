@@ -5,7 +5,7 @@ use crate::tools::test_support::{
     rgba_32x24_png,
 };
 
-use super::{Fixture, SIZE_NOTE_32X24_FOR_1024, models_and_formats, params, scripted};
+use super::{Fixture, SIZE_NOTE_32X24_FOR_1024, params, scripted};
 
 async fn multi_reference(fixture: &Fixture, arguments: Value) -> Value {
     fixture
@@ -144,106 +144,14 @@ async fn multi_reference_upstream_failure_reports_error_without_size() {
 }
 
 #[tokio::test]
-async fn multi_reference_save_failure_on_modern_route_is_not_retried() {
-    let fixture = Fixture::new(ScriptedProvider::answering(Reply::no_image()));
-    let result = multi_reference(
-        &fixture,
-        json!({
-            "prompt": "融合成海报", "image_paths": references(&fixture), "basename": "poster",
-        }),
-    )
-    .await;
-    fixture.assert_public_json(
-        &result,
-        json!({
-            "ok": false,
-            "model": "gpt-image-2.6-sunburst",
-            "n_references": 2,
-            "used_fallback": false,
-            "error": "保存失败: 响应中未识别到图片",
-            "notes": [],
-        }),
-    );
-    assert_eq!(
-        models_and_formats(&fixture.provider.calls()),
-        [("gpt-image-2.6-sunburst", None)]
-    );
-}
-
-#[tokio::test]
-async fn multi_reference_legacy_route_retries_next_format() {
+async fn multi_reference_rejects_a_single_reference_before_any_request() {
     let fixture = Fixture::new(scripted());
-    fixture.provider.enqueue(Reply::no_image());
-    fixture.provider.enqueue(Reply::image(&rgb_32x24_png()));
-    let result = multi_reference(
-        &fixture,
-        json!({
-            "prompt": "融合成海报", "image_paths": references(&fixture),
-            "model": "gpt-image-2-openai", "basename": "blend",
-        }),
-    )
-    .await;
+    let single = [fixture.input("ref-0.png", &rgb_32x24_png())];
+    let result = multi_reference(&fixture, json!({"prompt": "x", "image_paths": single})).await;
+    let message = "至少需要 2 张参考图（收到 1）。1 张请用 image_edit；0 张请用 image_generate。";
     fixture.assert_public_json(
         &result,
-        json!({
-            "ok": true,
-            "model": "gpt-image-2-openai",
-            "size": "1024x1024",
-            "used_fallback": false,
-            "size_honored": false,
-            "n_references": 2,
-            "saved": {
-                "path": "<TMP>/out/blend.png",
-                "size_bytes": 93,
-                "format": "png",
-                "actual_size": "32x24",
-                "actual_megapixels": 0.0,
-            },
-            "notes": [
-                "URL 落盘失败（保存失败: 响应中未识别到图片）→ 重试 API response_format=b64_json",
-                "已通过 response_format=b64_json 成功落盘",
-                SIZE_NOTE_32X24_FOR_1024,
-            ],
-        }),
+        json!({"ok": false, "error": message, "errors": [message]}),
     );
-    assert_eq!(
-        models_and_formats(&fixture.provider.calls()),
-        [
-            ("gpt-image-2-openai", Some("url")),
-            ("gpt-image-2-openai", Some("b64_json")),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn multi_reference_legacy_route_reports_last_save_error_when_every_format_fails() {
-    let fixture = Fixture::new(ScriptedProvider::answering(Reply::no_image()));
-    let result = multi_reference(
-        &fixture,
-        json!({
-            "prompt": "融合成海报", "image_paths": references(&fixture),
-            "model": "gpt-image-2", "basename": "blend",
-        }),
-    )
-    .await;
-    fixture.assert_public_json(
-        &result,
-        json!({
-            "ok": false,
-            "model": "gpt-image-2",
-            "n_references": 2,
-            "used_fallback": false,
-            "error": "保存失败: 响应中未识别到图片",
-            "notes": [
-                "URL 落盘失败（保存失败: 响应中未识别到图片）→ 重试 API response_format=b64_json",
-            ],
-        }),
-    );
-    assert_eq!(
-        models_and_formats(&fixture.provider.calls()),
-        [
-            ("gpt-image-2", Some("url")),
-            ("gpt-image-2", Some("b64_json")),
-        ]
-    );
+    assert!(fixture.provider.calls().is_empty());
 }

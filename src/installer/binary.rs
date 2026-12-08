@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -27,17 +27,11 @@ pub fn install_binary(source: &Path, destination: &Path) -> Result<PathBuf, Inst
     let mut temp = tempfile::Builder::new()
         .prefix(".micu-binary-")
         .tempfile_in(parent)
-        .map_err(|error| InstallError::BinaryCopy(error.to_string()))?;
-    let mut input =
-        File::open(source).map_err(|error| InstallError::BinarySource(error.to_string()))?;
-    std::io::copy(&mut input, temp.as_file_mut())
-        .map_err(|error| InstallError::BinaryCopy(error.to_string()))?;
-    temp.as_file_mut()
-        .flush()
-        .map_err(|error| InstallError::BinaryCopy(error.to_string()))?;
-    temp.as_file_mut()
-        .sync_all()
-        .map_err(|error| InstallError::BinaryCopy(error.to_string()))?;
+        .map_err(copy_error)?;
+    let mut input = File::open(source).map_err(source_error)?;
+    std::io::copy(&mut input, temp.as_file_mut()).map_err(copy_error)?;
+    temp.as_file_mut().flush().map_err(copy_error)?;
+    temp.as_file_mut().sync_all().map_err(copy_error)?;
     make_executable(temp.path())?;
     temp.persist(destination)
         .map_err(|error| InstallError::BinaryReplace(error.error.to_string()))?;
@@ -52,40 +46,23 @@ fn same_file(left: &Path, right: &Path) -> Result<bool, InstallError> {
     if !right.exists() {
         return Ok(false);
     }
-    let left =
-        fs::canonicalize(left).map_err(|error| InstallError::BinarySource(error.to_string()))?;
-    let right =
-        fs::canonicalize(right).map_err(|error| InstallError::BinarySource(error.to_string()))?;
-    Ok(left == right)
+    Ok(fs::canonicalize(left).map_err(source_error)?
+        == fs::canonicalize(right).map_err(source_error)?)
 }
 
 fn files_equal(left: &Path, right: &Path) -> Result<bool, InstallError> {
-    let left_metadata =
-        fs::metadata(left).map_err(|error| InstallError::BinarySource(error.to_string()))?;
-    let right_metadata =
-        fs::metadata(right).map_err(|error| InstallError::BinarySource(error.to_string()))?;
-    if left_metadata.len() != right_metadata.len() {
+    if fs::metadata(left).map_err(source_error)?.len()
+        != fs::metadata(right).map_err(source_error)?.len()
+    {
         return Ok(false);
     }
-    let mut left_file =
-        File::open(left).map_err(|error| InstallError::BinarySource(error.to_string()))?;
-    let mut right_file =
-        File::open(right).map_err(|error| InstallError::BinarySource(error.to_string()))?;
-    left_file
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| InstallError::BinarySource(error.to_string()))?;
-    right_file
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| InstallError::BinarySource(error.to_string()))?;
+    let mut left_file = File::open(left).map_err(source_error)?;
+    let mut right_file = File::open(right).map_err(source_error)?;
     let mut left_buffer = [0_u8; 16 * 1024];
     let mut right_buffer = [0_u8; 16 * 1024];
     loop {
-        let left_read = left_file
-            .read(&mut left_buffer)
-            .map_err(|error| InstallError::BinarySource(error.to_string()))?;
-        let right_read = right_file
-            .read(&mut right_buffer)
-            .map_err(|error| InstallError::BinarySource(error.to_string()))?;
+        let left_read = left_file.read(&mut left_buffer).map_err(source_error)?;
+        let right_read = right_file.read(&mut right_buffer).map_err(source_error)?;
         if left_read != right_read || left_buffer[..left_read] != right_buffer[..right_read] {
             return Ok(false);
         }
@@ -95,16 +72,21 @@ fn files_equal(left: &Path, right: &Path) -> Result<bool, InstallError> {
     }
 }
 
+fn source_error(error: std::io::Error) -> InstallError {
+    InstallError::BinarySource(error.to_string())
+}
+
+fn copy_error(error: std::io::Error) -> InstallError {
+    InstallError::BinaryCopy(error.to_string())
+}
+
 #[cfg(unix)]
 fn make_executable(path: &Path) -> Result<(), InstallError> {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut permissions = fs::metadata(path)
-        .map_err(|error| InstallError::BinaryCopy(error.to_string()))?
-        .permissions();
+    let mut permissions = fs::metadata(path).map_err(copy_error)?.permissions();
     permissions.set_mode(permissions.mode() | 0o700);
-    fs::set_permissions(path, permissions)
-        .map_err(|error| InstallError::BinaryCopy(error.to_string()))
+    fs::set_permissions(path, permissions).map_err(copy_error)
 }
 
 #[cfg(not(unix))]

@@ -1,7 +1,8 @@
+mod common;
+
 use micu_devtools::{
     Result,
-    mock::{MockMicu, png},
-    stdio::Session,
+    mock::{FIXTURE_KEY, MockMicu, png},
 };
 use serde_json::json;
 use std::path::Path;
@@ -10,12 +11,7 @@ use std::path::Path;
 fn generation_sends_utf8_and_current_model_without_an_omitted_quality_field() -> Result<()> {
     let root = tempfile::tempdir()?;
     let api = MockMicu::new()?;
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root.path(),
-        &api.env(),
-    )?;
-    server.initialize()?;
+    let mut server = common::start(root.path(), &api.env())?;
     let result = server.call(
         "image_generate",
         json!({"prompt":"中文小猫 café", "basename":"first"}),
@@ -28,6 +24,7 @@ fn generation_sends_utf8_and_current_model_without_an_omitted_quality_field() ->
     assert_eq!(requests[0].fields["prompt"], "中文小猫 café");
     assert_eq!(requests[0].fields["model"], "gpt-image-2.6-flare");
     assert!(requests[0].fields.get("quality").is_none());
+    assert!(requests[0].fields.get("response_format").is_none());
     assert!(Path::new(result["saved"][0]["path"].as_str().unwrap()).is_file());
     Ok(())
 }
@@ -36,12 +33,7 @@ fn generation_sends_utf8_and_current_model_without_an_omitted_quality_field() ->
 fn current_models_qualities_sizes_and_large_routing_are_verified_on_the_wire() -> Result<()> {
     let root = tempfile::tempdir()?;
     let api = MockMicu::new()?;
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root.path(),
-        &api.env(),
-    )?;
-    server.initialize()?;
+    let mut server = common::start(root.path(), &api.env())?;
     for model in [
         "gpt-image-2",
         "gpt-image-2-openai",
@@ -128,12 +120,7 @@ fn current_models_qualities_sizes_and_large_routing_are_verified_on_the_wire() -
 fn unsupported_models_and_invalid_parameters_never_reach_http() -> Result<()> {
     let root = tempfile::tempdir()?;
     let api = MockMicu::new()?;
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root.path(),
-        &api.env(),
-    )?;
-    server.initialize()?;
+    let mut server = common::start(root.path(), &api.env())?;
     let mut cases = vec![
         json!({"prompt":""}),
         json!({"n":0}),
@@ -141,14 +128,27 @@ fn unsupported_models_and_invalid_parameters_never_reach_http() -> Result<()> {
         json!({"basename":"../escape"}),
         json!({"quality":"invalid"}),
     ];
+    // An unknown model must not echo the credential it carries.
+    let secret_model = format!("gpt-image-2.5-{FIXTURE_KEY}");
     for model in [
         "gpt-image-2-pro",
         "gpt-image-2-key",
         " gpt-image-2 ",
         "dall-e-3",
         "grok-imagine-image",
+        "gpt-image-2.7-new",
+        secret_model.as_str(),
     ] {
         cases.push(json!({"model":model}));
+    }
+    // GIF output exists only on the Image 2.6 routes.
+    for model in [
+        "gpt-image-2",
+        "gpt-image-2-openai",
+        "gpt-image-2.5-flare",
+        "gpt-image-2.5-sunburst-openai",
+    ] {
+        cases.push(json!({"model":model,"output_format":"gif"}));
     }
     for size in [
         "1920x1080",
@@ -165,7 +165,8 @@ fn unsupported_models_and_invalid_parameters_never_reach_http() -> Result<()> {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         let result = server.call("image_generate", args)?;
-        assert_eq!(result["ok"], false);
+        assert_eq!(result["ok"], false, "{result}");
+        assert!(!result.to_string().contains(FIXTURE_KEY), "{result}");
         assert!(api.requests().is_empty());
     }
     for args in [
@@ -196,12 +197,7 @@ fn data_urls_downloads_and_auto_fallback_preserve_security_and_saved_results() -
     ] {
         let root = tempfile::tempdir()?;
         let api = MockMicu::new()?;
-        let mut server = Session::new(
-            Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-            root.path(),
-            &api.proxy_env(),
-        )?;
-        server.initialize()?;
+        let mut server = common::start(root.path(), &api.proxy_env())?;
         let result = server.call(
             "image_generate",
             json!({"prompt":format!("[scenario:{scenario}] save"),"size":"1024x1024","model":"gpt-image-2"}),
@@ -236,12 +232,7 @@ fn data_urls_downloads_and_auto_fallback_preserve_security_and_saved_results() -
         let api = MockMicu::new()?;
         let mut env = api.env();
         env.push(("MICU_RESPONSE_FORMAT", "url"));
-        let mut server = Session::new(
-            Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-            root.path(),
-            &env,
-        )?;
-        server.initialize()?;
+        let mut server = common::start(root.path(), &env)?;
         let result = server.call(
             "image_generate",
             json!({"prompt":format!("[scenario:{scenario}] reject")}),
@@ -272,12 +263,7 @@ fn retries_errors_and_response_limits_are_verified_at_the_http_boundary() -> Res
     ] {
         let root = tempfile::tempdir()?;
         let api = MockMicu::new()?;
-        let mut server = Session::new(
-            Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-            root.path(),
-            &api.env(),
-        )?;
-        server.initialize()?;
+        let mut server = common::start(root.path(), &api.env())?;
         let success = scenario.starts_with("retry_") || scenario.starts_with("disconnect_");
         let size = if scenario == "http_524" {
             "2048x2048"
@@ -294,38 +280,23 @@ fn retries_errors_and_response_limits_are_verified_at_the_http_boundary() -> Res
             json!({"prompt":format!("[scenario:{scenario}] boundary"),"size":size,"model":model}),
         )?;
         assert_eq!(result["ok"], success, "scenario {scenario}: {result}");
+        let diagnostics = format!(
+            "scenario {scenario}: errors={}, notes={}, fixture_errors={:?}",
+            result["errors"],
+            result["notes"],
+            api.http.errors()
+        )
+        .replace(FIXTURE_KEY, "<fixture-key>");
         if matches!(scenario, "content_length_too_large" | "stream_too_large") {
-            assert!(
-                result["errors"][0]
-                    .as_str()
-                    .is_some_and(|error| error.contains("HTTP 413")),
-                "scenario {scenario}: response must be rejected by the size limit; errors={}, notes={}, fixture_errors={:?}",
-                result["errors"]
-                    .to_string()
-                    .replace(micu_devtools::mock::FIXTURE_KEY, "<fixture-key>"),
-                result["notes"]
-                    .to_string()
-                    .replace(micu_devtools::mock::FIXTURE_KEY, "<fixture-key>"),
-                api.http.errors()
-            );
+            let error = result["errors"][0].as_str().unwrap_or_default();
+            assert!(error.contains("HTTP 413"), "size limit: {diagnostics}");
         }
         assert_eq!(
             api.requests().len(),
             if success { 2 } else { 1 },
-            "scenario {scenario}: errors={}, notes={}, fixture_errors={:?}",
-            result["errors"]
-                .to_string()
-                .replace(micu_devtools::mock::FIXTURE_KEY, "<fixture-key>"),
-            result["notes"]
-                .to_string()
-                .replace(micu_devtools::mock::FIXTURE_KEY, "<fixture-key>"),
-            api.http.errors()
+            "{diagnostics}"
         );
-        assert!(
-            !result
-                .to_string()
-                .contains(micu_devtools::mock::FIXTURE_KEY)
-        );
+        assert!(!result.to_string().contains(FIXTURE_KEY));
         assert!(!result.to_string().contains(&"A".repeat(200)));
     }
     Ok(())
@@ -341,18 +312,17 @@ fn multi_reference_mask_and_batch_upload_real_files_with_current_edits_endpoint(
     for (path, seed) in [(&a, 1), (&b, 2), (&mask, 3)] {
         std::fs::write(path, png(32, 24, seed)?)?;
     }
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root.path(),
-        &api.env(),
-    )?;
-    server.initialize()?;
+    let mut server = common::start(root.path(), &api.env())?;
     let edited = server.call(
         "image_edit",
-        json!({"prompt":"mask edit","image_path":a,"mask_path":mask}),
+        json!({"prompt":"保留人物","image_path":a,"mask_path":mask,"quality":"low"}),
     )?;
     assert_eq!(edited["ok"], true);
     let requests = api.requests();
+    assert_eq!(requests[0].path, "/v1/images/edits");
+    assert_eq!(requests[0].fields["prompt"], "保留人物");
+    assert_eq!(requests[0].fields["model"], "gpt-image-2.6-sunburst");
+    assert_eq!(requests[0].fields["quality"], "low");
     assert_eq!(
         requests[0]
             .files
@@ -361,6 +331,7 @@ fn multi_reference_mask_and_batch_upload_real_files_with_current_edits_endpoint(
             .collect::<Vec<_>>(),
         ["image", "mask"]
     );
+    assert_eq!(requests[0].files[0].bytes, std::fs::read(&a)?);
     let merged = server.call(
         "image_multi_reference",
         json!({"prompt":"merge","image_paths":[a,b]}),
@@ -392,41 +363,12 @@ fn multi_reference_mask_and_batch_upload_real_files_with_current_edits_endpoint(
 }
 
 #[test]
-fn reference_edits_send_the_selected_image_as_multipart() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let image = root.path().join("reference.png");
-    let bytes = png(32, 24, 45)?;
-    std::fs::write(&image, &bytes)?;
-    let api = MockMicu::new()?;
-    let mut server = Session::new(
-        Path::new(env!("CARGO_BIN_EXE_micu-image-mcp")),
-        root.path(),
-        &api.env(),
-    )?;
-    server.initialize()?;
-    let result = server.call(
-        "image_edit",
-        json!({"prompt":"保留人物", "image_path":image, "quality":"low"}),
-    )?;
-    assert_eq!(result["ok"], true);
-    let requests = api.requests();
-    assert_eq!(requests[0].path, "/v1/images/edits");
-    assert_eq!(requests[0].fields["model"], "gpt-image-2.6-sunburst");
-    assert_eq!(requests[0].fields["quality"], "low");
-    assert_eq!(requests[0].files[0].name, "image");
-    assert_eq!(requests[0].files[0].bytes, bytes);
-    Ok(())
-}
-
-#[test]
 fn timeout_uses_one_free_network_retry_and_quality_batch_has_a_real_start_gap() -> Result<()> {
-    let binary = Path::new(env!("CARGO_BIN_EXE_micu-image-mcp"));
     let root = tempfile::tempdir()?;
     let api = MockMicu::new()?;
     let mut env = api.env();
     env.push(("MICU_TEST_API_TIMEOUT_MS", "50"));
-    let mut server = Session::new(binary, root.path(), &env)?;
-    server.initialize()?;
+    let mut server = common::start(root.path(), &env)?;
     let result = server.call(
         "image_generate",
         json!({"prompt":"[scenario:api_timeout] timeout"}),
@@ -438,8 +380,7 @@ fn timeout_uses_one_free_network_retry_and_quality_batch_has_a_real_start_gap() 
     let api = MockMicu::new()?;
     let image = root.path().join("source.png");
     std::fs::write(&image, png(32, 24, 1)?)?;
-    let mut server = Session::new(binary, root.path(), &api.env())?;
-    server.initialize()?;
+    let mut server = common::start(root.path(), &api.env())?;
     let result=server.call("image_batch_edit",json!({"prompt":"[scenario:concurrency_probe] batch","image_paths":[image,image],"model":"gpt-image-2-openai"}))?;
     assert_eq!(result["ok"], true);
     assert_eq!(api.requests().len(), 2);

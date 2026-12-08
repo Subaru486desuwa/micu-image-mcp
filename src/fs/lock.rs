@@ -106,13 +106,10 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_a_waiter_does_not_orphan_the_file_lock() {
-        let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let temp = tempfile::tempdir().unwrap();
         let gate = BigRequestGate::new(temp.path().join("big.lock"));
         let mut notes = Vec::new();
-        let first = gate
-            .acquire(&mut notes)
-            .await
-            .unwrap_or_else(|error| panic!("{error}"));
+        let first = gate.acquire(&mut notes).await.unwrap();
         let waiting_gate = gate.clone();
         let waiter = tokio::spawn(async move { waiting_gate.acquire(&mut Vec::new()).await });
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -126,14 +123,11 @@ mod tests {
 
     #[tokio::test]
     async fn independent_gates_serialize_on_the_same_cross_process_file() {
-        let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("big.lock");
         let first_gate = BigRequestGate::new(path.clone());
         let second_gate = BigRequestGate::new(path);
-        let first = first_gate
-            .acquire(&mut Vec::new())
-            .await
-            .unwrap_or_else(|error| panic!("{error}"));
+        let first = first_gate.acquire(&mut Vec::new()).await.unwrap();
         let waiter = tokio::spawn(async move { second_gate.acquire(&mut Vec::new()).await });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!waiter.is_finished());

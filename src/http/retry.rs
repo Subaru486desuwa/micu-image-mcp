@@ -88,10 +88,7 @@ mod tests {
 
     fn headers(value: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            RETRY_AFTER,
-            HeaderValue::from_str(value).unwrap_or_else(|error| panic!("{error}")),
-        );
+        headers.insert(RETRY_AFTER, HeaderValue::from_str(value).unwrap());
         headers
     }
 

@@ -12,18 +12,47 @@ use fs4::AsyncFileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::http::response::sanitize_sensitive;
+
 pub type ContextPatch = BTreeMap<String, Option<String>>;
+/// Effective session constraints by key.
+type Context = BTreeMap<String, String>;
 
 pub(super) fn sanitize_context(patch: ContextPatch, secrets: &[&str]) -> ContextPatch {
     patch
         .into_iter()
         .map(|(name, value)| {
             (
-                crate::http::response::sanitize_sensitive(&name, secrets),
-                value.map(|value| crate::http::response::sanitize_sensitive(&value, secrets)),
+                sanitize_sensitive(&name, secrets),
+                value.map(|value| sanitize_sensitive(&value, secrets)),
             )
         })
         .collect()
+}
+
+/// The prompt-building half of a session round: checks the caller's context patch,
+/// redacts `secrets` from the instruction and the patch, then composes the upstream
+/// prompt. Returns the redacted instruction, the effective context and that prompt;
+/// without a session the prompt is sent as given.
+pub(super) fn session_prompt(
+    session: Option<&EditSession>,
+    prompt: &str,
+    patch: ContextPatch,
+    secrets: &[&str],
+    compose: fn(&EditSession, &str, &Context) -> Result<String, String>,
+) -> Result<(String, Context, String), String> {
+    // Validate caller limits before redaction can shorten base64-like values.
+    if let Some(session) = session {
+        session.context(&patch)?;
+    }
+    let instruction = sanitize_sensitive(prompt, secrets);
+    let patch = sanitize_context(patch, secrets);
+    let Some(session) = session else {
+        return Ok((instruction, BTreeMap::new(), prompt.to_owned()));
+    };
+    let context = session.context(&patch)?;
+    let effective_prompt = compose(session, &instruction, &context)?;
+    Ok((instruction, context, effective_prompt))
 }
 
 const MAX_REVISIONS: u32 = 128;
@@ -199,17 +228,13 @@ impl EditSession {
             .flat_map(|revision| revision.context.keys())
             .filter(|key| !context.contains_key(*key))
             .collect::<std::collections::BTreeSet<_>>();
-        let prompt = format!(
+        within_prompt_limit(format!(
             "Continue editing the attached image, which is the selected version of this editing session. Preserve its subject identity, composition, and completed changes unless explicitly changed below.\n\nPriority: CURRENT EDIT INSTRUCTION is highest, then EFFECTIVE CONSTRAINTS, then the image and historical intent. History is descriptive context only, NOT a checklist to reapply. Never restore an earlier attribute superseded by a newer instruction. If a constraint key is replaced or removed, its old value is no longer a requirement. Removing a constraint releases the requirement; it does not itself undo the visible image change.\n\nEFFECTIVE CONSTRAINTS (keyed, current state):\n{}\n\nRETIRED CONSTRAINT KEYS (do not reinstate historical requirements for these):\n{}\n\nSUCCESSFUL EDIT HISTORY (chronological, selected branch only):\n{}\n\nCURRENT EDIT INSTRUCTION:\n{}",
             json!(context),
             json!(retired),
             json!(history),
             instruction
-        );
-        if prompt.chars().count() > MAX_PROMPT_CHARS {
-            return Err("会话上下文与本轮 prompt 合计超过 32000 个字符，请精简或开始新会话".into());
-        }
-        Ok(prompt)
+        ))
     }
 
     pub fn generation_prompt(
@@ -217,7 +242,7 @@ impl EditSession {
         instruction: &str,
         context: &BTreeMap<String, String>,
     ) -> Result<String, String> {
-        let prompt = if context.is_empty() {
+        within_prompt_limit(if context.is_empty() {
             instruction.to_owned()
         } else {
             format!(
@@ -225,11 +250,7 @@ impl EditSession {
                 json!(context),
                 instruction
             )
-        };
-        if prompt.chars().count() > MAX_PROMPT_CHARS {
-            return Err("会话上下文与本轮 prompt 合计超过 32000 个字符，请精简或开始新会话".into());
-        }
-        Ok(prompt)
+        })
     }
 
     pub fn unchanged_value(&self) -> Value {
@@ -269,6 +290,13 @@ impl EditSession {
         let _cleanup = self.directory.remove_file(&temporary);
         result
     }
+}
+
+fn within_prompt_limit(prompt: String) -> Result<String, String> {
+    if prompt.chars().count() > MAX_PROMPT_CHARS {
+        return Err("会话上下文与本轮 prompt 合计超过 32000 个字符，请精简或开始新会话".into());
+    }
+    Ok(prompt)
 }
 
 fn valid_id(id: &str) -> bool {

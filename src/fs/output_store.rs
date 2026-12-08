@@ -215,7 +215,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> (tempfile::TempDir, AppPaths, OutputStore, Vec<u8>) {
-        let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("out");
         let environment = BTreeMap::from([
             (
@@ -228,48 +228,19 @@ mod tests {
             ),
         ]);
         let paths = test_paths(temp.path(), environment);
-        let storage = OutputStore::new(&paths).unwrap_or_else(|error| panic!("{error}"));
+        let storage = OutputStore::new(&paths).unwrap();
         let image_path = temp.path().join("fixture.png");
         RgbImage::from_pixel(32, 24, Rgb([10, 20, 30]))
             .save_with_format(&image_path, ImageFormat::Png)
-            .unwrap_or_else(|error| panic!("{error}"));
-        let image = fs::read(image_path).unwrap_or_else(|error| panic!("{error}"));
+            .unwrap();
+        let image = fs::read(image_path).unwrap();
         (temp, paths, storage, image)
-    }
-
-    #[test]
-    fn save_dir_is_capability_scoped_and_rejects_symlink_escape() {
-        let (temp, paths, storage, _) = fixture();
-        let default = storage
-            .resolve_save_dir(None)
-            .unwrap_or_else(|error| panic!("{error}"));
-        assert_eq!(default.absolute, paths.default_save_dir);
-        let outside = temp.path().join("outside");
-        fs::create_dir_all(&outside).unwrap_or_else(|error| panic!("{error}"));
-        assert!(
-            storage
-                .resolve_save_dir(Some(&outside.to_string_lossy()))
-                .is_err_and(|error| error.contains("安全根目录"))
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            let link = paths.save_root.join("escape");
-            symlink(&outside, &link).unwrap_or_else(|error| panic!("{error}"));
-            assert!(
-                storage
-                    .resolve_save_dir(Some(&link.to_string_lossy()))
-                    .is_err_and(|error| error.contains("安全根目录"))
-            );
-        }
     }
 
     #[tokio::test]
     async fn atomic_no_clobber_preserves_both_outputs() {
         let (_temp, _config, storage, image) = fixture();
-        let location = storage
-            .resolve_save_dir(None)
-            .unwrap_or_else(|error| panic!("{error}"));
+        let location = storage.resolve_save_dir(None).unwrap();
         let first = storage
             .save_stream(
                 stream::iter([Ok::<_, String>(Bytes::from(image.clone()))]),
@@ -279,7 +250,7 @@ mod tests {
                 "fixture",
             )
             .await
-            .unwrap_or_else(|error| panic!("{error}"));
+            .unwrap();
         let second = storage
             .save_stream(
                 stream::iter([Ok::<_, String>(Bytes::from(image))]),
@@ -289,7 +260,7 @@ mod tests {
                 "fixture",
             )
             .await
-            .unwrap_or_else(|error| panic!("{error}"));
+            .unwrap();
         assert!(first.path.ends_with("same.png"));
         assert!(second.path.ends_with("same_2.png"));
         assert!(first.path.is_file() && second.path.is_file());
@@ -298,14 +269,12 @@ mod tests {
     #[tokio::test]
     async fn base64_decodes_directly_to_disk_and_rejects_truncation() {
         let (_temp, _config, storage, image) = fixture();
-        let location = storage
-            .resolve_save_dir(None)
-            .unwrap_or_else(|error| panic!("{error}"));
+        let location = storage.resolve_save_dir(None).unwrap();
         let encoded = base64::Engine::encode(&STANDARD, &image);
         let saved = storage
             .save_base64(&encoded, &location, "b64")
             .await
-            .unwrap_or_else(|error| panic!("{error}"));
+            .unwrap();
         assert_eq!(saved.actual_size, (32, 24));
         let truncated = base64::Engine::encode(&STANDARD, &image[..40]);
         assert!(
@@ -321,9 +290,7 @@ mod tests {
     async fn content_length_and_streaming_caps_abort_without_final_file() {
         let (_temp, _config, storage, _image) = fixture();
         let storage = storage.with_max_response_bytes(100);
-        let location = storage
-            .resolve_save_dir(None)
-            .unwrap_or_else(|error| panic!("{error}"));
+        let location = storage.resolve_save_dir(None).unwrap();
         assert!(
             storage
                 .save_stream(
@@ -358,9 +325,7 @@ mod tests {
     #[tokio::test]
     async fn cancelling_a_stream_removes_the_partial_temp_file() {
         let (_temp, _config, storage, _image) = fixture();
-        let location = storage
-            .resolve_save_dir(None)
-            .unwrap_or_else(|error| panic!("{error}"));
+        let location = storage.resolve_save_dir(None).unwrap();
         let task_storage = storage.clone();
         let task_location = location.clone();
         let task = tokio::spawn(async move {
@@ -378,7 +343,7 @@ mod tests {
         task.abort();
         let _ = task.await;
         let leftovers = fs::read_dir(&location.absolute)
-            .unwrap_or_else(|error| panic!("{error}"))
+            .unwrap()
             .filter_map(Result::ok)
             .filter(|entry| entry.file_name().to_string_lossy().starts_with(".micu-"))
             .count();

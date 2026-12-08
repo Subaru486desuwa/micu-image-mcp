@@ -12,7 +12,10 @@ use cap_std::{
     fs::{Dir, OpenOptions},
 };
 
-use crate::config::{AppPaths, PathPolicy, create_directory_within, is_windows_unc_root};
+use crate::{
+    config::{AppPaths, PathPolicy, create_directory_within, is_windows_unc_root},
+    domain::python_string_repr,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OutputDirectory {
@@ -61,29 +64,25 @@ impl OutputSandbox {
     }
 
     pub fn resolve(&self, save_dir: Option<&str>) -> Result<OutputDirectory, String> {
-        let raw_for_error = save_dir.map(str::to_owned);
+        let error = || self.save_dir_error(save_dir.unwrap_or_default());
         let requested = self
             .policy
             .resolve_save_dir(save_dir)
-            .map_err(|_| self.save_dir_error(raw_for_error.as_deref().unwrap_or_default()))?;
+            .map_err(|_| error())?;
         let canonical = create_directory_within(self.root_path.as_ref(), &requested, "save_dir")
-            .map_err(|_| self.save_dir_error(raw_for_error.as_deref().unwrap_or_default()))?;
+            .map_err(|_| error())?;
         let canonical_relative = canonical
             .strip_prefix(self.root_path.as_ref())
-            .map_err(|_| self.save_dir_error(raw_for_error.as_deref().unwrap_or_default()))?
+            .map_err(|_| error())?
             .to_path_buf();
         if !canonical_relative.as_os_str().is_empty() {
             match &self.backend {
                 SandboxBackend::Capability(root) => {
-                    root.open_dir(&canonical_relative).map_err(|_| {
-                        self.save_dir_error(raw_for_error.as_deref().unwrap_or_default())
-                    })?;
+                    root.open_dir(&canonical_relative).map_err(|_| error())?;
                 }
                 #[cfg(windows)]
                 SandboxBackend::WindowsUnc => {
-                    std::fs::read_dir(&canonical).map_err(|_| {
-                        self.save_dir_error(raw_for_error.as_deref().unwrap_or_default())
-                    })?;
+                    std::fs::read_dir(&canonical).map_err(|_| error())?;
                 }
             }
         }
@@ -274,9 +273,4 @@ impl Drop for TempCleanup {
             self.removed.store(true, Ordering::Release);
         }
     }
-}
-
-fn python_string_repr(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
-    format!("'{escaped}'")
 }

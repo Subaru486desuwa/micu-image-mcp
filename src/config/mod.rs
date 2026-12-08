@@ -73,11 +73,6 @@ pub enum ConfigError {
 }
 
 impl Config {
-    pub fn load() -> Result<Self, ConfigError> {
-        let environment = EnvironmentSnapshot::capture(ENV_KEYS)?;
-        Self::from_env(&environment)
-    }
-
     pub fn from_env(environment: &EnvironmentSnapshot) -> Result<Self, ConfigError> {
         let mut config = Self::from_map(environment.as_map())?;
         config.credential_status = environment.credential_status();
@@ -85,17 +80,12 @@ impl Config {
     }
 
     pub fn from_map(environment: &BTreeMap<String, String>) -> Result<Self, ConfigError> {
-        let base_url_raw = environment
-            .get("MICU_BASEURL")
-            .map(String::as_str)
-            .unwrap_or("https://www.micuapi.ai");
-        let base_url = Url::parse(base_url_raw).map_err(|error| ConfigError::InvalidBaseUrl {
-            value: base_url_raw.to_owned(),
-            detail: error.to_string(),
-        })?;
-        if !is_safe_base_url(&base_url) {
-            return Err(ConfigError::UnsafeBaseUrl(base_url_raw.to_owned()));
-        }
+        let base_url = parse_base_url(
+            environment
+                .get("MICU_BASEURL")
+                .map(String::as_str)
+                .unwrap_or("https://www.micuapi.ai"),
+        )?;
 
         let response_format = match environment
             .get("MICU_RESPONSE_FORMAT")
@@ -173,6 +163,18 @@ impl Config {
     }
 }
 
+/// Parses `MICU_BASEURL`; only HTTPS or local HTTP may receive the API key.
+pub fn parse_base_url(raw: &str) -> Result<Url, ConfigError> {
+    let url = Url::parse(raw).map_err(|error| ConfigError::InvalidBaseUrl {
+        value: raw.to_owned(),
+        detail: error.to_string(),
+    })?;
+    if !is_safe_base_url(&url) {
+        return Err(ConfigError::UnsafeBaseUrl(raw.to_owned()));
+    }
+    Ok(url)
+}
+
 pub fn is_safe_base_url(url: &Url) -> bool {
     if !url.username().is_empty() || url.password().is_some() || url.host_str().is_none() {
         return false;
@@ -191,10 +193,6 @@ pub fn is_safe_base_url(url: &Url) -> bool {
         .trim_end_matches(']')
         .to_ascii_lowercase();
     host == "localhost" || host == "127.0.0.1" || host == "::1" || host.ends_with(".localhost")
-}
-
-pub fn default_model() -> &'static str {
-    FLARE_2_6_MODEL
 }
 
 fn env_truthy(value: Option<&String>, default: bool) -> bool {
@@ -225,7 +223,7 @@ mod tests {
 
     #[test]
     fn config_freezes_current_environment_and_redacts_secrets() {
-        let config = Config::from_map(&base_env()).unwrap_or_else(|error| panic!("{error}"));
+        let config = Config::from_map(&base_env()).unwrap();
         assert_eq!(config.base_url.as_str(), "https://www.micuapi.ai/");
         assert_eq!(config.default_model, FLARE_2_6_MODEL);
         assert_eq!(config.default_edit_model, SUNBURST_2_6_MODEL);
@@ -243,7 +241,7 @@ mod tests {
             "http://[::1]:8080",
             "http://mock.localhost:8080",
         ] {
-            let url = Url::parse(accepted).unwrap_or_else(|error| panic!("{error}"));
+            let url = Url::parse(accepted).unwrap();
             assert!(is_safe_base_url(&url), "{accepted}");
         }
         for rejected in [
@@ -251,7 +249,7 @@ mod tests {
             "ftp://example.test",
             "https://user:pass@example.test",
         ] {
-            let url = Url::parse(rejected).unwrap_or_else(|error| panic!("{error}"));
+            let url = Url::parse(rejected).unwrap();
             assert!(!is_safe_base_url(&url), "{rejected}");
         }
     }
@@ -262,7 +260,7 @@ mod tests {
         environment.insert("MICU_RESPONSE_FORMAT".into(), "b64_json".into());
         environment.insert("MICU_USE_SHELL_PROXY".into(), "yes".into());
         environment.insert("MICU_ALLOW_FAKE_IP_DOWNLOAD".into(), "0".into());
-        let config = Config::from_map(&environment).unwrap_or_else(|error| panic!("{error}"));
+        let config = Config::from_map(&environment).unwrap();
         assert_eq!(config.response_format, ResponseFormat::B64Json);
         assert_eq!(config.response_formats_to_try, ["b64_json"]);
         assert!(config.use_shell_proxy);

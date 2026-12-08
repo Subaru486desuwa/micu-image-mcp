@@ -1,9 +1,9 @@
 //! Shared support for in-process tool tests: a scriptable `ImageProvider`
-//! double, fixed-byte image fixtures and `ToolEngine` wiring.
+//! double, fixed-byte image fixtures and a `ToolEngine` over a temp root.
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
@@ -14,6 +14,7 @@ use std::{
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use secrecy::{ExposeSecret, SecretString};
+use serde_json::Value;
 
 use crate::{
     config::{Config, test_paths},
@@ -22,7 +23,7 @@ use crate::{
         client::{ApiResponse, HttpExecutor, RetryOptions},
         download::SystemResolver,
     },
-    providers::{EditRequest, GenerateRequest, ImageProvider, ImageResponse},
+    providers::{ImageProvider, ImageRequest, ImageResponse},
 };
 
 use super::ToolEngine;
@@ -33,25 +34,19 @@ const RGB_32X24_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAIAAAAUMWhjAAAAJEl
 const RGBA_32X24_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAYAAACbU/80AAAAGUlEQVR42u3BAQEAAACCIP+vbkhAAQAA7wYMGAAB93LuRQAAAABJRU5ErkJggg==";
 const GRAY_1024X1024_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAABAAAAAQAAQAAAABXZhYuAAAAlklEQVR42u3BAQEAAACCIP+vbkhAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADvBgQeAAEN3jhkAAAAAElFTkSuQmCC";
 
-fn decode_fixture(encoded: &str) -> Vec<u8> {
-    STANDARD
-        .decode(encoded)
-        .unwrap_or_else(|error| panic!("{error}"))
-}
-
 /// 93-byte opaque RGB PNG, 32x24.
 pub(crate) fn rgb_32x24_png() -> Vec<u8> {
-    decode_fixture(RGB_32X24_PNG)
+    STANDARD.decode(RGB_32X24_PNG).unwrap()
 }
 
 /// 82-byte fully transparent RGBA PNG, 32x24; a valid mask for `rgb_32x24_png`.
 pub(crate) fn rgba_32x24_png() -> Vec<u8> {
-    decode_fixture(RGBA_32X24_PNG)
+    STANDARD.decode(RGBA_32X24_PNG).unwrap()
 }
 
 /// 207-byte grayscale PNG, 1024x1024; matches the default requested size.
 pub(crate) fn gray_1024x1024_png() -> Vec<u8> {
-    decode_fixture(GRAY_1024X1024_PNG)
+    STANDARD.decode(GRAY_1024X1024_PNG).unwrap()
 }
 
 /// Wires a `ToolEngine` around `provider`, with the real output saver and
@@ -62,11 +57,10 @@ pub(crate) fn tool_engine(
     environment: BTreeMap<String, String>,
     provider: Arc<dyn ImageProvider>,
 ) -> ToolEngine {
-    let config = Arc::new(Config::from_map(&environment).unwrap_or_else(|error| panic!("{error}")));
+    let config = Arc::new(Config::from_map(&environment).unwrap());
     let paths = Arc::new(test_paths(root, environment));
-    let storage = OutputStore::new(paths.as_ref()).unwrap_or_else(|error| panic!("{error}"));
-    let http = HttpExecutor::new(config.as_ref(), paths.as_ref())
-        .unwrap_or_else(|error| panic!("{error}"));
+    let storage = OutputStore::new(paths.as_ref()).unwrap();
+    let http = HttpExecutor::new(config.as_ref(), paths.as_ref()).unwrap();
     let output = OutputSaver::new(
         config.clone(),
         storage.clone(),
@@ -74,6 +68,62 @@ pub(crate) fn tool_engine(
         Arc::new(SystemResolver),
     );
     ToolEngine::new(config, paths, storage, output, provider)
+}
+
+/// A `ToolEngine` over a temp root with config key `sk-test`. Outputs go to
+/// `<root>/out`; the input root is `<root>` itself, so a session can read its
+/// previous output back as the next input.
+pub(crate) struct Fixture {
+    _temp: tempfile::TempDir,
+    pub root: PathBuf,
+    pub engine: ToolEngine,
+    pub provider: Arc<ScriptedProvider>,
+}
+
+impl Fixture {
+    pub(crate) fn new(provider: ScriptedProvider) -> Self {
+        Self::with_environment(provider, &[])
+    }
+
+    /// `extra` adds or overrides environment variables.
+    pub(crate) fn with_environment(provider: ScriptedProvider, extra: &[(&str, &str)]) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("input")).unwrap();
+        let out = root.join("out").to_string_lossy().into_owned();
+        let mut environment = BTreeMap::from([
+            ("MICU_SAVE_DIR_ROOT".into(), out.clone()),
+            ("MICU_SAVE_DIR".into(), out),
+            ("MICU_INPUT_ROOT".into(), root.to_string_lossy().into()),
+            ("MICU_API_KEY".into(), "sk-test".into()),
+            ("MICU_BASEURL".into(), "http://127.0.0.1:9".into()),
+        ]);
+        environment.extend(
+            extra
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+        );
+        let provider = Arc::new(provider);
+        let engine = tool_engine(&root, environment, provider.clone());
+        Self {
+            _temp: temp,
+            root,
+            engine,
+            provider,
+        }
+    }
+
+    /// Writes `<root>/input/<name>` and returns its path as a caller would pass it.
+    pub(crate) fn input(&self, name: &str, bytes: &[u8]) -> String {
+        let path = self.root.join("input").join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+}
+
+/// Tool parameters from JSON, as the MCP layer would deserialize them.
+pub(crate) fn params<T: serde::de::DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).unwrap()
 }
 
 /// A provider whose every reply must be queued; an unscripted call fails loudly.
@@ -112,11 +162,8 @@ impl Reply {
         }
     }
 
-    pub(crate) fn json(status: u16, body: serde_json::Value) -> Self {
-        Self::raw(
-            status,
-            serde_json::to_vec(&body).unwrap_or_else(|error| panic!("{error}")),
-        )
+    pub(crate) fn json(status: u16, body: Value) -> Self {
+        Self::raw(status, serde_json::to_vec(&body).unwrap())
     }
 
     /// HTTP 200 carrying `image` as `b64_json`.
@@ -189,7 +236,6 @@ pub(crate) struct CapturedCall {
 pub(crate) struct ScriptedProvider {
     script: Mutex<VecDeque<Reply>>,
     default_reply: Reply,
-    endpoint_replies: Vec<(Endpoint, Reply)>,
     calls: Mutex<Vec<CapturedCall>>,
     delay: Duration,
     in_flight: AtomicUsize,
@@ -201,19 +247,11 @@ impl ScriptedProvider {
         Self {
             script: Mutex::new(VecDeque::new()),
             default_reply,
-            endpoint_replies: Vec::new(),
             calls: Mutex::new(Vec::new()),
             delay: Duration::ZERO,
             in_flight: AtomicUsize::new(0),
             peak_in_flight: AtomicUsize::new(0),
         }
-    }
-
-    /// Answers every call to `endpoint` with `reply`. Such calls are still
-    /// captured, but take nothing from the script.
-    pub(crate) fn with_endpoint_reply(mut self, endpoint: Endpoint, reply: Reply) -> Self {
-        self.endpoint_replies.push((endpoint, reply));
-        self
     }
 
     /// Holds every call open for `delay`, so overlapping calls are observable.
@@ -244,23 +282,17 @@ impl ScriptedProvider {
 
     async fn answer(&self, call: CapturedCall, notes: &mut Vec<String>) -> ImageResponse {
         let requested_model = call.model.clone();
-        let endpoint_reply = self
-            .endpoint_replies
-            .iter()
-            .find(|(endpoint, _)| *endpoint == call.endpoint)
-            .map(|(_, reply)| reply.clone());
         // Record and pick the reply before the first await, so arrival order decides both.
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(call);
-        let reply = endpoint_reply.unwrap_or_else(|| {
-            self.script
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop_front()
-                .unwrap_or_else(|| self.default_reply.clone())
-        });
+        let reply = self
+            .script
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or_else(|| self.default_reply.clone());
         let in_flight = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak_in_flight.fetch_max(in_flight, Ordering::SeqCst);
         if !self.delay.is_zero() {
@@ -285,15 +317,19 @@ impl ScriptedProvider {
 
 #[async_trait]
 impl ImageProvider for ScriptedProvider {
-    async fn generate(
+    async fn request(
         &self,
-        request: GenerateRequest<'_>,
+        request: ImageRequest<'_>,
         key: &SecretString,
         retry: RetryOptions,
         notes: &mut Vec<String>,
     ) -> ImageResponse {
         let call = CapturedCall {
-            endpoint: Endpoint::Generate,
+            endpoint: if request.inputs.is_some() {
+                Endpoint::Edit
+            } else {
+                Endpoint::Generate
+            },
             model: request.model.to_owned(),
             prompt: request.prompt.to_owned(),
             size: request.size.to_owned(),
@@ -301,43 +337,18 @@ impl ImageProvider for ScriptedProvider {
             response_format: request.response_format.map(str::to_owned),
             output_format: request.output_format.map(str::to_owned),
             watermark: request.watermark,
-            images: Vec::new(),
-            has_mask: false,
-            key: key.expose_secret().to_owned(),
-            retry,
-            started_at: Instant::now(),
-        };
-        self.answer(call, notes).await
-    }
-
-    async fn edit(
-        &self,
-        request: EditRequest<'_>,
-        key: &SecretString,
-        retry: RetryOptions,
-        notes: &mut Vec<String>,
-    ) -> ImageResponse {
-        let call = CapturedCall {
-            endpoint: Endpoint::Edit,
-            model: request.model.to_owned(),
-            prompt: request.prompt.to_owned(),
-            size: request.size.to_owned(),
-            quality: request.quality.map(str::to_owned),
-            response_format: request.response_format.map(str::to_owned),
-            output_format: request.output_format.map(str::to_owned),
-            watermark: None,
             images: request
-                .images
+                .inputs
                 .iter()
+                .flat_map(|inputs| inputs.images)
                 .map(|(field, image)| CapturedImage {
                     field: (*field).to_owned(),
                     filename: image.filename.clone(),
                     mime: image.mime.to_owned(),
-                    bytes: std::fs::read(image.file.path())
-                        .unwrap_or_else(|error| panic!("{error}")),
+                    bytes: std::fs::read(image.file.path()).unwrap(),
                 })
                 .collect(),
-            has_mask: request.mask.is_some(),
+            has_mask: request.inputs.is_some_and(|inputs| inputs.mask.is_some()),
             key: key.expose_secret().to_owned(),
             retry,
             started_at: Instant::now(),

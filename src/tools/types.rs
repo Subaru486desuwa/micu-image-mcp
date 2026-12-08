@@ -42,54 +42,34 @@ where
 #[derive(Deserialize)]
 pub struct GenerateParams {
     pub prompt: String,
-    #[serde(default)]
     pub size: Option<String>,
     #[serde(default = "default_n", deserialize_with = "deserialize_n")]
     pub n: i64,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub quality: Option<String>,
-    #[serde(default)]
     pub output_format: Option<String>,
-    #[serde(default)]
     pub save_dir: Option<String>,
-    #[serde(default)]
     pub basename: Option<String>,
-    #[serde(default)]
     pub api_key: Option<SecretArg>,
-    #[serde(default)]
     pub session_id: Option<String>,
-    #[serde(default)]
     pub parent_revision: Option<u32>,
     #[serde(default)]
     pub context: ContextPatch,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct EditParams {
     pub prompt: String,
-    #[serde(default)]
     pub image_path: Option<String>,
-    #[serde(default)]
     pub mask_path: Option<String>,
-    #[serde(default)]
     pub size: Option<String>,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub quality: Option<String>,
-    #[serde(default)]
     pub output_format: Option<String>,
-    #[serde(default)]
     pub save_dir: Option<String>,
-    #[serde(default)]
     pub basename: Option<String>,
-    #[serde(default)]
     pub api_key: Option<SecretArg>,
-    #[serde(default)]
     pub session_id: Option<String>,
-    #[serde(default)]
     pub parent_revision: Option<u32>,
     #[serde(default)]
     pub context: ContextPatch,
@@ -101,13 +81,9 @@ pub struct BatchParams {
     pub image_paths: Vec<String>,
     #[serde(default = "default_size")]
     pub size: String,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub quality: Option<String>,
-    #[serde(default)]
     pub save_dir: Option<String>,
-    #[serde(default)]
     pub api_key: Option<SecretArg>,
 }
 
@@ -117,14 +93,9 @@ pub struct MultiReferenceParams {
     pub image_paths: Vec<String>,
     #[serde(default = "default_size")]
     pub size: String,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub quality: Option<String>,
-    #[serde(default)]
     pub save_dir: Option<String>,
-    #[serde(default)]
     pub basename: Option<String>,
-    #[serde(default)]
     pub api_key: Option<SecretArg>,
 }

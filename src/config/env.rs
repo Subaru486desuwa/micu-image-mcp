@@ -3,8 +3,7 @@ use std::{collections::BTreeMap, env::VarError, fmt};
 use thiserror::Error;
 
 use crate::credentials::{
-    CredentialInteraction, CredentialReader, DEFAULT_CREDENTIAL_ACCOUNT,
-    DEFAULT_CREDENTIAL_SERVICE, SystemCredentials,
+    CredentialInteraction, CredentialReader, DEFAULT_CREDENTIAL_ACCOUNT, DEFAULT_CREDENTIAL_SERVICE,
 };
 
 #[derive(Clone, Default, Eq, PartialEq)]
@@ -83,8 +82,19 @@ impl EnvironmentSnapshot {
         self.values.insert(name, value);
     }
 
-    pub fn load_platform_secrets(&mut self) {
-        self.load_platform_secrets_with(&SystemCredentials);
+    /// The system credential entry: `MICU_KEYCHAIN_SERVICE` and
+    /// `MICU_KEYCHAIN_ACCOUNT`, each falling back to its default when blank.
+    pub fn credential_entry(&self) -> (&str, &str) {
+        let value = |name, default: &'static str| {
+            self.get(name)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or(default)
+        };
+        (
+            value("MICU_KEYCHAIN_SERVICE", DEFAULT_CREDENTIAL_SERVICE),
+            value("MICU_KEYCHAIN_ACCOUNT", DEFAULT_CREDENTIAL_ACCOUNT),
+        )
     }
 
     pub fn load_platform_secrets_with(&mut self, reader: &dyn CredentialReader) {
@@ -96,18 +106,7 @@ impl EnvironmentSnapshot {
             self.credential_status = CredentialStatus::Environment;
             return;
         }
-        let service = self
-            .values
-            .get("MICU_KEYCHAIN_SERVICE")
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-            .unwrap_or(DEFAULT_CREDENTIAL_SERVICE);
-        let account = self
-            .values
-            .get("MICU_KEYCHAIN_ACCOUNT")
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-            .unwrap_or(DEFAULT_CREDENTIAL_ACCOUNT);
+        let (service, account) = self.credential_entry();
         self.credential_status =
             match reader.read(service, account, CredentialInteraction::Forbidden) {
                 Ok(Some(secret)) if !secret.trim().is_empty() => {
