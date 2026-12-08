@@ -428,6 +428,7 @@ Desktop 的 Code 模式读取 `~/.claude.json`；普通 Chat 模式使用独立�
 
 当前主线使用 Rust 离线测试，通过真实 MCP STDIO 和本地 HTTP 替身检查工具协议、请求参数、
 图片下载、路径限制、会话恢复、失败处理和安装配置。离线测试不产生图像费用，不能代替实际图片的视觉验收。
+仓库内不提供在线或付费验证入口；视觉验收需另行授权，在真实客户端中调用已安装的 MCP。
 完整检查命令见 [Rust-only 开发与验收](docs/rust-only-development.md)，贡献流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 > MCP 使用 UTF-8 JSON 发送中文。自行编写 PowerShell 测试脚本时，先设置 `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()`，避免旧 PowerShell 在管道中把中文变成 `?`。

@@ -1,8 +1,8 @@
 # Contributing
 
-`main` is the only maintained Rust implementation. Keep product code, tests and engineering tools in Rust; retain necessary Shell/PowerShell platform bootstrap scripts. Main must contain no Python runtime, packaging, interpreter-driven tests or inline Python/JavaScript workflows. Static historical fixtures may retain their original names.
+`main` is the only maintained Rust implementation. Keep product code, tests and engineering tools in Rust; retain necessary Shell/PowerShell platform bootstrap scripts. Main must contain no Python runtime, packaging, interpreter-driven tests or inline Python/JavaScript workflows.
 
-Preserve the five MCP tools and public schemas, persistent sessions, client configuration and credential/path/image/response limits. Never print or persist API credentials. Offline acceptance uses isolated child processes and local HTTP fixtures; paid image or model validation requires explicit authorization and the corresponding opt-in switches.
+Preserve the five MCP tools and public schemas, persistent sessions, client configuration and credential/path/image/response limits. Never print or persist API credentials. Offline acceptance uses isolated child processes and local HTTP fixtures. The repository has no live or paid validation entry point; paid image or model checks require explicit authorization and run manually through a real client.
 
 Run formatting, workspace Clippy, build and the complete Rust tests as documented in [Rust-only development](docs/rust-only-development.md). Black-box tests must execute the actual Cargo-built server; missing binaries are failures, not skips. Validate OS-specific behavior on native runners.
 

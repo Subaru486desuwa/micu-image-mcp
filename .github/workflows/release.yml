@@ -12,9 +12,6 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  MICU_RUN_LIVE_TESTS: "0"
-
 jobs:
   validate:
     name: Validate Rust main release

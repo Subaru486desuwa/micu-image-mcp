@@ -9,10 +9,6 @@ permissions:
   contents: read
   checks: write
 
-env:
-  MICU_RUN_LIVE_TESTS: "0"
-  MICU_RUN_HARNESS_TESTS: "0"
-
 jobs:
   msrv:
     name: Rust 1.88 MSRV

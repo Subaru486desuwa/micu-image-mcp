@@ -414,7 +414,7 @@ Desktop's Code mode reads `~/.claude.json`. Regular Chat mode uses a separate `c
 
 ## Development and validation
 
-The current Rust test suite uses real MCP STDIO calls and local HTTP fixtures to check tool protocols, request parameters, image downloads, path limits, session recovery, failure handling, and installer configuration. Offline tests do not incur image fees. They cannot replace visual inspection of actual generated images. See [Rust-only development and validation](docs/rust-only-development.md) for the full check commands and [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow.
+The current Rust test suite uses real MCP STDIO calls and local HTTP fixtures to check tool protocols, request parameters, image downloads, path limits, session recovery, failure handling, and installer configuration. Offline tests do not incur image fees. They cannot replace visual inspection of actual generated images. The repository ships no live or paid validation entry point; visual acceptance requires separate authorization and runs through a real client calling the installed server. See [Rust-only development and validation](docs/rust-only-development.md) for the full check commands and [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow.
 
 > The MCP server sends Chinese text as UTF-8 JSON. If you write your own PowerShell test scripts, set `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()` first so older PowerShell versions do not replace Chinese characters with `?` in pipelines.
 

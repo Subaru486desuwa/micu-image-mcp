@@ -1,6 +1,6 @@
 # Rust 渐进式重写设计
 
-本文保留初次重写设计历史；当前 main 已退出 Python reference 源码和差分依赖，实施边界以 [Rust-only 开发](rust-only-development.md) 为准。
+本文保留初次重写设计历史；当前 main 已退出 Python reference 源码、差分依赖和下文提到的 Python STDIO 快照（可从 Git 历史查阅），实施边界以 [Rust-only 开发](rust-only-development.md) 为准。
 
 状态：实现前设计冻结（2026-08-23）  
 基线 HEAD：`578b32ace77bbc732462b4d6483f2259969668ef`  
@@ -10,7 +10,7 @@
 ## 1. 迁移原则
 
 这次迁移把 Python 视为 reference implementation，而不是待逐行翻译的源码。公开行为先由
-`tests/contract/fixtures/python/` 的 STDIO 快照和本地 mock Micu API 固定，再通过同一组黑盒
+当时仓库内的 Python STDIO 快照和本地 mock Micu API 固定，再通过同一组黑盒
 请求分别驱动 Python 与 Rust。对象 key 顺序会规范化；字段、默认值、必选项、description、
 错误结构、中文关键语义、HTTP 请求和落盘结果不会被忽略。
 

@@ -77,17 +77,15 @@ OpenCode 每轮启动新 CLI 的三次后续调用为 6.65、6.59、7.10 秒；
 
 ## 复跑
 
-模型测试需要显式 MICU_RUN_HARNESS_TESTS=1；`cargo xtask native-harness` 从 stdin 读取 provider 凭据，
-不支持通过 argv 传密钥。默认图片为本地替身；--live-images 还必须显式 MICU_RUN_LIVE_TESTS=1，
-并从 stdin 接收独立的图片凭据。使用新的 --output 目录，避免重复或覆盖证据。详见 [Rust-only 开发](rust-only-development.md)。
+本文是 2026-10 的历史记录。当时使用的原生 harness、会话并发 benchmark 和审计转发器已于 2026-12 从仓库删除，
+仓库内不再有驱动真实 Claude Code/OpenCode、读取 provider 凭据或请求真实图片的入口。
+目录缓存字段与同一会话竞争的离线回归仍由 `tests/mcp_protocol.rs`、`tests/image_sessions.rs` 覆盖，命令见 [Rust-only 开发](rust-only-development.md)：
 
 ```bash
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-targets --all-features
 cargo build --locked --release --all-features
-cargo xtask session-benchmark --binary target/release/micu-image-mcp \
-  --repeat 3 --output tests/reports/session-concurrency.json
 ```
 
 Harness 阶段验证：Debug/Release 构建、格式、严格 Clippy、Rust 全量 90 项通过；Python 401 passed / 5 skipped。

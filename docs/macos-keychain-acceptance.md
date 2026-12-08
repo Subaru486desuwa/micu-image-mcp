@@ -1,41 +1,12 @@
 # macOS 原生钥匙串验收
 
-先将最终候选变更提交，在 Mac 的干净源码 checkout 上构建并运行，记录完整 commit revision。入口会检查构建时源码目录的 Git 根、HEAD 和工作树；未提交改动、未跟踪源码或无法确认状态都会在创建测试 Keychain 前非零退出，正常忽略的 `target/` 产物不影响检查。
+原先的第一阶段使用仓库内的隔离 Keychain 探针，以临时 Keychain 和合成凭据验证锁定、拒绝与重新授权时不弹窗；该探针已于 2026-12 从仓库删除，仓库内不再有隔离 UI 验收入口。Linux mock 回归检查的是应用契约，不是 macOS 认证 UI；macOS 原生 CI 只覆盖构建与离线测试。
 
-第一阶段只使用临时 Keychain 和合成凭据。Linux mock 回归检查的是应用契约，不是 macOS 认证 UI。
+下面的实际产品验收不依赖仓库工具。先将最终候选变更提交，在 Mac 的干净源码 checkout 上构建，记录完整 commit revision。验收依赖原生 Mac 桌面会话；Osaka 不能替代这一步。
 
-## 第一阶段：隔离 Keychain 验证
+## 实际产品 binary 与客户端配置验证
 
-```bash
-# 在最终候选的干净 checkout 中执行；不要把 dirty delta 的结果归属旧 HEAD
-revision=$(git rev-parse HEAD)
-cargo build --locked --example macos_keychain_probe
-mkdir -p target/reports/keychain
-# 在 Mac 桌面交互终端运行；填写完整 revision，结果保留到日志
-cargo run --locked --example macos_keychain_probe -- \
-  --revision "$revision" --interactive \
-  > target/reports/keychain/native-macos.jsonl
-```
-
-入口创建唯一临时 Keychain，合成密码为 `synthetic-keychain-test-password-only`。仅锁定、解锁、删除这个临时 Keychain，不更改 login Keychain 的锁状态、默认 Keychain 或个人条目。`security` 仅创建 ACL 受限的合成项及锁定、删除临时文件；不通过它读取任何 Key。
-
-验收顺序：
-
-1. 已有可读合成项连续启动三个独立 MCP 进程，均及时握手并报告 `system_store`。
-2. 锁定临时 Keychain，再启动三次，均及时握手并报告 `access_required`，不得出现窗口。
-3. 解锁临时 Keychain，显式授权并核验无交互读取，再启动三次应恢复可用。
-4. 创建仅信任 `/usr/bin/false` 的合成项，再启动三次，必须无窗口并报告 `access_required`。
-5. 工具提示后，第一次**显式授权**点 Deny；命令应一次失败，之后三次后台启动仍不得弹窗。
-6. 第二次**显式授权**点 Always Allow。如系统要求密码，使用上述合成密码，不能输入 login 密码。命令应先完成交互读取，再完成无交互复检；之后三个独立进程应均可读取。
-7. 删除临时 Keychain，输出 revision、产品版本、主机架构及结果。
-
-任何非预期认证窗口、五秒内无法握手或状态不符都算失败。若误出现 login Keychain 认证，请取消并停止验收。失败时清理 guard 会尝试删除临时 Keychain；进程被强杀时，用工具路径所在临时目录定位其 `micu-native-acceptance.keychain-db`，仅删除该测试 Keychain。
-
-省略 `--interactive` 可以运行无人值守的原生后台场景，但会以非零退出码明确报告交互恢复未验证。在非 Mac 主机运行同样非零退出，不生成“通过”结论。验收依赖原生 Mac 桌面会话；OSaka 不能替代这一步。
-
-## 第二阶段：实际产品 binary 与客户端配置验证
-
-隔离 helper 的授权身份不同于最终 `micu-image-mcp` 产品 binary，第一阶段通过后仍需在 Mac 上完成以下实际入口验收。全程不提交收费生图请求，不输出真实 Key、完整客户端配置或环境变量。
+全程不提交收费生图请求，不输出真实 Key、完整客户端配置或环境变量。
 
 1. 从同一最终提交的干净 checkout 原生构建产品：`cargo build --locked --release --all-features`。记录完整 revision、架构、产品版本、构建产物路径和最终客户端启动路径，确认要安装的是本次原生构建的确切 binary。
 2. 保留现有 binary 的可执行回滚副本及客户端配置备份。先断开该 MCP，再只替换其配置指向的产品 binary，不运行会重写配置的 `install`。保留原有客户端 env，尤其是 `MICU_KEYCHAIN_SERVICE`、`MICU_KEYCHAIN_ACCOUNT`；如果客户端通过 wrapper 启动，确认 wrapper 最终执行的就是这个 binary。失败时断开 MCP 后恢复旧 binary 与原配置。
@@ -45,7 +16,7 @@ cargo run --locked --example macos_keychain_probe -- \
 
 实际阶段不得锁定 login Keychain、为制造拒绝反复修改真实条目 ACL，或要求永久允许所有 app。保留原有访问控制；预期授权窗口只能来自用户主动执行的凭据命令。发现任何后台弹窗、错误 binary/版本或无法恢复的凭据状态时停止替换并按保留副本回滚。
 
-记录第一阶段和第二阶段各自的实际结果、版本/revision、执行主机及未完成项。目前尚无 Mac 执行入口：原生构建、隔离 UI 验收及最终产品身份的真实配置验收均未完成。
+记录实际结果、版本/revision、执行主机及未完成项。目前尚无 Mac 执行入口：原生构建及最终产品身份的真实配置验收均未完成。
 
 ## 机制依据
 

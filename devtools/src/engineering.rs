@@ -1,7 +1,7 @@
 use crate::{
     Result,
     mock::{FIXTURE_KEY, MockMicu},
-    stdio::{Session, tool_value},
+    stdio::Session,
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path, thread, time::Instant};
@@ -162,65 +162,4 @@ pub fn stress(binary: &Path, processes: usize, rounds: usize) -> Result<Value> {
             "saved_images":saved,"stdout_frames":frames,"max_active":metrics.max_active,"wall_seconds":began.elapsed().as_secs_f64()}));
     }
     Ok(json!({"provenance":provenance(binary),"paid_requests":0,"passed":true,"phases":phases}))
-}
-
-pub fn session_concurrency(binary: &Path, repeats: usize) -> Result<Value> {
-    if !(1..=100).contains(&repeats) {
-        return Err("repeat must be 1..100".into());
-    }
-    let mut samples = Vec::new();
-    for workers in [1, 2, 4] {
-        for _ in 0..repeats {
-            let root = tempfile::tempdir()?;
-            let api = MockMicu::new()?;
-            let worker_text = workers.to_string();
-            let mut env = api.env();
-            env.push(("TOKIO_WORKER_THREADS", &worker_text));
-            let mut server = Session::new(binary, root.path(), &env)?;
-            server.initialize()?;
-            let args = json!({"prompt":"[scenario:concurrency_probe] portrait","session_id":"new"});
-            let started = Instant::now();
-            let mut ids = Vec::new();
-            for _ in 0..4 {
-                let result = server.call("image_generate", args.clone())?;
-                ids.push(result["session"]["id"].clone());
-            }
-            let sequential = started.elapsed().as_secs_f64() * 1000.0;
-            let started = Instant::now();
-            let requests: Vec<_> = (0..4)
-                .map(|_| {
-                    server.send(
-                        "tools/call",
-                        json!({"name":"image_generate","arguments":args}),
-                    )
-                })
-                .collect::<Result<_>>()?;
-            for id in requests {
-                let result = tool_value(&server.wait(id)?)?;
-                if result["ok"] != true {
-                    return Err("parallel session failed".into());
-                }
-                ids.push(result["session"]["id"].clone());
-            }
-            let parallel = started.elapsed().as_secs_f64() * 1000.0;
-            let unique: std::collections::HashSet<_> =
-                ids.iter().filter_map(Value::as_str).collect();
-            if unique.len() != 8 {
-                return Err("independent sessions collided".into());
-            }
-            let params =
-                json!({"name":"image_edit","arguments":{"prompt":"continue","session_id":ids[4]}});
-            let a = server.send("tools/call", params.clone())?;
-            let b = server.send("tools/call", params)?;
-            let a = tool_value(&server.wait(a)?)?;
-            let b = tool_value(&server.wait(b)?)?;
-            if (a["ok"] == true) == (b["ok"] == true) || api.requests().len() != 9 {
-                return Err("same-session overlap did not yield one successful edit".into());
-            }
-            samples.push(json!({"workers":workers,"sequential_four_ms":sequential,"parallel_four_ms":parallel,"independent_sessions":8,"max_active":api.metrics().max_active,"same_session_overlap":"one success, one busy, one request"}));
-        }
-    }
-    Ok(
-        json!({"provenance":provenance(binary),"injected_api_delay_ms":200,"paid_requests":0,"samples":samples}),
-    )
 }

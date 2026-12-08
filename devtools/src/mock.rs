@@ -664,14 +664,6 @@ pub struct MockMicu {
 
 impl MockMicu {
     pub fn new() -> Result<Self> {
-        Self::start(false)
-    }
-
-    pub fn exact_images() -> Result<Self> {
-        Self::start(true)
-    }
-
-    fn start(exact_images: bool) -> Result<Self> {
         let state = Arc::new(Mutex::new(State::default()));
         let captured = state.clone();
         let public_url = Arc::new(Mutex::new(String::new()));
@@ -817,19 +809,7 @@ impl MockMicu {
                 );
             }
             let public_url = public.lock().map_err(|_| "fixture lock poisoned")?.clone();
-            let response_scenario = if exact_images && scenario == "b64" {
-                "exact_b64"
-            } else {
-                &scenario
-            };
-            api_response(
-                request,
-                &fields,
-                response_scenario,
-                attempt,
-                seed,
-                &public_url,
-            )
+            api_response(request, &fields, &scenario, attempt, seed, &public_url)
         })?;
         let port = reqwest::Url::parse(&http.url)?
             .port()
